@@ -26,8 +26,8 @@ const GAP_Y = 0.01;
 // Maximum printed edge (~74mm portrait cell height ≈ 25% of A4 height) so irregular photos match journal size.
 const MAX_JOURNAL_W_FRAC = 0.46;
 const MAX_JOURNAL_H_FRAC = 0.27;
-const FRAME_GAP_X = 0.01;
-const FRAME_GAP_Y = 0.008;
+const FRAME_GAP_X = 0;
+const FRAME_GAP_Y = 0;
 
 let fallbackCounter = 0;
 

@@ -56,9 +56,10 @@ export interface GridSheetProps {
   photoUrls: Record<string, string>;
   photos?: Record<string, PhotoAsset>;
   selection: SelectionTarget;
+  multiSelection?: SelectionTarget[];
   activeTool: ActiveTool;
-  onSelectOrSwapSlot: (pageId: string, slotIndex: number) => void;
-  onSelectExtraItem?: (pageId: string, itemId: string) => void;
+  onSelectOrSwapSlot: (pageId: string, slotIndex: number, additive?: boolean) => void;
+  onSelectExtraItem?: (pageId: string, itemId: string, additive?: boolean) => void;
   onMoveExtraItem?: (pageId: string, itemId: string, x: number, y: number) => void;
   onSnapExtraToSlot?: (pageId: string, itemId: string, slotIndex: number) => void;
   onCommitCrop?: (
@@ -77,6 +78,7 @@ export function GridSheet({
   photoUrls,
   photos,
   selection,
+  multiSelection = [],
   activeTool,
   onSelectOrSwapSlot,
   onSelectExtraItem,
@@ -133,7 +135,7 @@ export function GridSheet({
     if (activeTool !== 'select' || !onMoveExtraItem) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.stopPropagation();
-    onSelectExtraItem?.(page.id, item.id);
+    onSelectExtraItem?.(page.id, item.id, e.shiftKey);
     e.currentTarget.setPointerCapture(e.pointerId);
     extraDragRef.current = {
       itemId: item.id,
@@ -183,17 +185,21 @@ export function GridSheet({
     }
   };
 
-  const handleSlotClick = (slotIndex: number, slot: GridSlotItem | null) => {
+  const handleSlotClick = (
+    slotIndex: number,
+    slot: GridSlotItem | null,
+    additive = false,
+  ) => {
     if (activeTool !== 'select') return;
 
-    if (slot === null && !isSwapArmed) {
+    if (slot === null && !isSwapArmed && !additive) {
       if (!showGridOverlay) return;
       pendingSlotRef.current = slotIndex;
       slotInputRef.current?.click();
       return;
     }
 
-    onSelectOrSwapSlot(page.id, slotIndex);
+    onSelectOrSwapSlot(page.id, slotIndex, additive);
   };
 
   return (
@@ -236,9 +242,15 @@ export function GridSheet({
             const photoUrl = slot ? photoUrls[slot.photoId] : undefined;
             const photoMeta = slot && photos ? photos[slot.photoId] : undefined;
             const isSelected =
-              selection?.kind === 'grid-slot' &&
-              selection.pageId === page.id &&
-              selection.slotIndex === slotIndex;
+              (selection?.kind === 'grid-slot' &&
+                selection.pageId === page.id &&
+                selection.slotIndex === slotIndex) ||
+              multiSelection.some(
+                (sel) =>
+                  sel?.kind === 'grid-slot' &&
+                  sel.pageId === page.id &&
+                  sel.slotIndex === slotIndex,
+              );
             const isDragTarget = dragOverSlot === slotIndex;
 
             const classNames = [
@@ -266,7 +278,7 @@ export function GridSheet({
                       ? `Swap into empty slot ${slotIndex + 1}`
                       : `Upload photo to slot ${slotIndex + 1}`
                 }
-                onClick={() => handleSlotClick(slotIndex, slot)}
+                onClick={(e) => handleSlotClick(slotIndex, slot, e.shiftKey)}
                 onDoubleClick={() => {
                   if (slot && activeTool === 'select' && onCommitCrop) {
                     setCropTarget({ kind: 'grid-slot', slotIndex });
@@ -318,9 +330,15 @@ export function GridSheet({
               const isQuarterTurn = item.rotation === 90 || item.rotation === 270;
               const isDraggingThis = extraDragState?.itemId === item.id;
               const isSelectedExtra =
-                selection?.kind === 'plain-item' &&
-                selection.pageId === page.id &&
-                selection.itemId === item.id;
+                (selection?.kind === 'plain-item' &&
+                  selection.pageId === page.id &&
+                  selection.itemId === item.id) ||
+                multiSelection.some(
+                  (sel) =>
+                    sel?.kind === 'plain-item' &&
+                    sel.pageId === page.id &&
+                    sel.itemId === item.id,
+                );
               const x = isDraggingThis ? extraDragState.x : item.x;
               const y = isDraggingThis ? extraDragState.y : item.y;
               return (

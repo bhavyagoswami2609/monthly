@@ -68,8 +68,9 @@ type DragState = MoveDragState | ResizeDragState | DuplicateDragState | null;
 
 const MIN_ITEM_WIDTH = 0.06;
 const MIN_ITEM_HEIGHT = 0.04;
-const DUP_GAP_X = 0.01;
-const DUP_GAP_Y = 0.008;
+// Flush edge-to-edge so duplicated frames form connected strips with no gap.
+const DUP_GAP_X = 0;
+const DUP_GAP_Y = 0;
 
 export interface PlainSheetProps {
   page: PlainPage;
@@ -77,8 +78,9 @@ export interface PlainSheetProps {
   photoUrls: Record<string, string>;
   photos?: Record<string, PhotoAsset>;
   selection: SelectionTarget;
+  multiSelection?: SelectionTarget[];
   activeTool: ActiveTool;
-  onSelectItem: (pageId: string, itemId: string) => void;
+  onSelectItem: (pageId: string, itemId: string, additive?: boolean) => void;
   onClearSelection: () => void;
   onMoveItem: (pageId: string, itemId: string, x: number, y: number) => void;
   onMoveItemToPage?: (sourcePageId: string, itemId: string, targetPageId: string) => void;
@@ -113,6 +115,7 @@ export function PlainSheet({
   photoUrls,
   photos,
   selection,
+  multiSelection = [],
   activeTool,
   onSelectItem,
   onClearSelection,
@@ -165,7 +168,9 @@ export function PlainSheet({
     if (activeTool !== 'select') return;
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.stopPropagation();
-    onSelectItem(page.id, item.id);
+    if (!event.shiftKey) {
+      onSelectItem(page.id, item.id, false);
+    }
     event.currentTarget.setPointerCapture(event.pointerId);
     setHoveredPage(null);
     setDrag({
@@ -471,10 +476,17 @@ export function PlainSheet({
           const isEmptyFrame = !item.photoId;
           const url = item.photoId ? photoUrls[item.photoId] : undefined;
           const photoMeta = item.photoId ? photos?.[item.photoId] : undefined;
-          const isSelected =
+          const isPrimarySelected =
             selection?.kind === 'plain-item' &&
             selection.pageId === page.id &&
             selection.itemId === item.id;
+          const isMultiSelected = multiSelection.some(
+            (sel) =>
+              sel?.kind === 'plain-item' &&
+              sel.pageId === page.id &&
+              sel.itemId === item.id,
+          );
+          const isSelected = isPrimarySelected || isMultiSelected;
 
           const isActiveDrag = dragState?.itemId === item.id;
           const x =
@@ -545,7 +557,7 @@ export function PlainSheet({
                     frameInputRef.current?.click();
                     return;
                   }
-                  onSelectItem(page.id, item.id);
+                  onSelectItem(page.id, item.id, e.shiftKey);
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
@@ -556,7 +568,7 @@ export function PlainSheet({
                 onKeyDown={(e) => {
                   if ((e.key === 'Enter' || e.key === ' ') && activeTool === 'select') {
                     e.preventDefault();
-                    onSelectItem(page.id, item.id);
+                    onSelectItem(page.id, item.id, e.shiftKey);
                   }
                 }}
               >

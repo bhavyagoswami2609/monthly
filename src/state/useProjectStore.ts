@@ -1044,6 +1044,7 @@ export function useProjectStore() {
   const [project, setProject] = useState<Project | null>(null);
   const [activePageId, setActivePageId] = useState<string>('');
   const [selection, setSelection] = useState<SelectionTarget>(null);
+  const [multiSelection, setMultiSelection] = useState<SelectionTarget[]>([]);
   const [toolSettings, setToolSettings] = useState<ToolSettings>(DEFAULT_TOOL_SETTINGS);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf');
   const [isImporting, setIsImporting] = useState(false);
@@ -1052,6 +1053,24 @@ export function useProjectStore() {
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
 
   const projectRef = useRef<Project | null>(null);
+  const historyPastRef = useRef<Project[]>([]);
+  const historyFutureRef = useRef<Project[]>([]);
+  const clipboardRef = useRef<
+    Array<{
+      photoId: string;
+      asset?: PhotoAsset;
+      width: number;
+      height: number;
+      x: number;
+      y: number;
+      rotation: RotationDeg;
+      fitMode: 'cover' | 'contain';
+      isFrame?: boolean;
+      frameRatio?: AspectClass;
+      crop?: PhotoCrop;
+      sourcePageId: string;
+    }>
+  >([]);
   const photoUrlCacheRef = useRef<Map<string, string>>(new Map());
   const loadingPhotoIdsRef = useRef<Set<string>>(new Set());
   const coverUrlCacheRef = useRef<Map<string, string>>(new Map());
@@ -1120,6 +1139,16 @@ export function useProjectStore() {
     if (!project) return;
     const activeProjectId = project.id;
     const registeredIds = new Set(Object.keys(project.photos));
+    // Keep photo blobs alive while referenced by undo history or the clipboard so Cut/Paste & Undo never lose images.
+    for (const entry of clipboardRef.current) {
+      if (entry.photoId) registeredIds.add(entry.photoId);
+    }
+    for (const snap of historyPastRef.current) {
+      for (const pid of Object.keys(snap.photos)) registeredIds.add(pid);
+    }
+    for (const snap of historyFutureRef.current) {
+      for (const pid of Object.keys(snap.photos)) registeredIds.add(pid);
+    }
 
     let revokedAny = false;
     for (const [photoId, url] of photoUrlCacheRef.current.entries()) {
@@ -1210,6 +1239,13 @@ export function useProjectStore() {
       if (!current) return null;
       const next = projectReducer(current, action);
       if (next === current) return current;
+
+      // Record undo snapshot (cap at 30 steps).
+      historyPastRef.current.push(current);
+      if (historyPastRef.current.length > 30) {
+        historyPastRef.current.shift();
+      }
+      historyFutureRef.current = [];
 
       projectRef.current = next;
       setProject(next);
@@ -1603,6 +1639,251 @@ export function useProjectStore() {
     });
   }, []);
 
+  const undo = useCallback(() => {
+    const current = projectRef.current;
+    const prev = historyPastRef.current.pop();
+    if (!current || !prev) return;
+    historyFutureRef.current.push(current);
+    projectRef.current = prev;
+    setProject(prev);
+    setActivePageId((active) => getValidPageId(prev, active));
+    setSelection(null);
+    setMultiSelection([]);
+    scheduleAutosave(prev);
+  }, [scheduleAutosave]);
+
+  const redo = useCallback(() => {
+    const current = projectRef.current;
+    const next = historyFutureRef.current.pop();
+    if (!current || !next) return;
+    historyPastRef.current.push(current);
+    projectRef.current = next;
+    setProject(next);
+    setActivePageId((active) => getValidPageId(next, active));
+    setSelection(null);
+    setMultiSelection([]);
+    scheduleAutosave(next);
+  }, [scheduleAutosave]);
+
+  const getActiveSelectionTargets = useCallback((): SelectionTarget[] => {
+    if (multiSelection.length > 0) return multiSelection.filter(Boolean);
+    return selection ? [selection] : [];
+  }, [multiSelection, selection]);
+
+  const copySelection = useCallback(() => {
+    const current = projectRef.current;
+    if (!current || current.mode !== 'monthly') return 0;
+    const targets = getActiveSelectionTargets();
+    if (targets.length === 0) return 0;
+
+    const entries: typeof clipboardRef.current = [];
+    for (const target of targets) {
+      if (!target || target.kind === 'zine-page' || target.kind === 'label') continue;
+      const page = current.monthlyPages.find((p) => p.id === target.pageId);
+      if (!page) continue;
+
+      if (target.kind === 'grid-slot' && page.kind === 'grid') {
+        const slot = page.slots[target.slotIndex];
+        if (!slot || !slot.photoId) continue;
+        entries.push({
+          photoId: slot.photoId,
+          asset: current.photos[slot.photoId],
+          x: (target.slotIndex % page.cols) / page.cols,
+          y: Math.floor(target.slotIndex / page.cols) / page.rows,
+          width: 1 / page.cols,
+          height: 1 / page.rows,
+          rotation: slot.rotation,
+          fitMode: slot.fitMode,
+          crop: slot.crop,
+          sourcePageId: page.id,
+        });
+      } else if (target.kind === 'plain-item') {
+        const list = page.kind === 'plain' ? page.items : (page.extraItems ?? []);
+        const item = list.find((it) => it.id === target.itemId);
+        if (!item) continue;
+        entries.push({
+          photoId: item.photoId,
+          asset: item.photoId ? current.photos[item.photoId] : undefined,
+          x: item.x,
+          y: item.y,
+          width: item.width,
+          height: item.height,
+          rotation: item.rotation,
+          fitMode: item.fitMode,
+          isFrame: item.isFrame,
+          frameRatio: item.frameRatio,
+          crop: item.crop,
+          sourcePageId: page.id,
+        });
+      }
+    }
+
+    if (entries.length > 0) {
+      clipboardRef.current = entries;
+    }
+    return entries.length;
+  }, [getActiveSelectionTargets]);
+
+  const cutSelection = useCallback(() => {
+    const copiedCount = copySelection();
+    if (copiedCount === 0) return 0;
+    const targets = getActiveSelectionTargets();
+    const current = projectRef.current;
+    if (!current) return 0;
+
+    // Push a single undo snapshot for the cut operation.
+    historyPastRef.current.push(current);
+    if (historyPastRef.current.length > 30) historyPastRef.current.shift();
+    historyFutureRef.current = [];
+
+    let next = current;
+    for (const target of targets) {
+      if (!target || target.kind === 'zine-page' || target.kind === 'label') continue;
+      if (target.kind === 'grid-slot') {
+        next = {
+          ...next,
+          monthlyPages: next.monthlyPages.map((p) => {
+            if (p.id !== target.pageId || p.kind !== 'grid') return p;
+            const slots = [...p.slots];
+            slots[target.slotIndex] = null;
+            return { ...p, slots };
+          }),
+        };
+      } else if (target.kind === 'plain-item') {
+        next = {
+          ...next,
+          monthlyPages: next.monthlyPages.map((p) => {
+            if (p.id !== target.pageId) return p;
+            if (p.kind === 'plain') {
+              return { ...p, items: p.items.filter((it) => it.id !== target.itemId) };
+            }
+            return {
+              ...p,
+              extraItems: (p.extraItems ?? []).filter((it) => it.id !== target.itemId),
+            };
+          }),
+        };
+      }
+    }
+
+    next = { ...next, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
+    projectRef.current = next;
+    setProject(next);
+    setSelection(null);
+    setMultiSelection([]);
+    scheduleAutosave(next);
+    return copiedCount;
+  }, [copySelection, getActiveSelectionTargets, scheduleAutosave]);
+
+  const pasteClipboard = useCallback(
+    (targetPageId: string) => {
+      const current = projectRef.current;
+      const entries = clipboardRef.current;
+      if (!current || current.mode !== 'monthly' || entries.length === 0) return 0;
+
+      const pageIdx = current.monthlyPages.findIndex((p) => p.id === targetPageId);
+      if (pageIdx === -1) return 0;
+
+      historyPastRef.current.push(current);
+      if (historyPastRef.current.length > 30) historyPastRef.current.shift();
+      historyFutureRef.current = [];
+
+      const nextPhotos = { ...current.photos };
+      for (const entry of entries) {
+        if (entry.photoId && entry.asset) {
+          nextPhotos[entry.photoId] = entry.asset;
+        }
+      }
+
+      const newSelections: SelectionTarget[] = [];
+      const nextPages = current.monthlyPages.map((page) => {
+        if (page.id !== targetPageId) return page;
+
+        if (page.kind === 'grid' && (current.showGridOverlay ?? true)) {
+          const slots = [...page.slots];
+          const extraItems = [...(page.extraItems ?? [])];
+          let nextZ =
+            extraItems.length > 0 ? Math.max(...extraItems.map((it) => it.zIndex)) + 1 : 1;
+
+          for (const entry of entries) {
+            const emptyIdx = slots.findIndex((s) => s === null);
+            if (!entry.isFrame && entry.photoId && emptyIdx !== -1) {
+              slots[emptyIdx] = {
+                photoId: entry.photoId,
+                rotation: entry.rotation,
+                fitMode: entry.fitMode,
+                crop: entry.crop,
+              };
+              newSelections.push({ kind: 'grid-slot', pageId: page.id, slotIndex: emptyIdx });
+            } else {
+              const offset = entry.sourcePageId === page.id ? 0.03 : 0;
+              const itemId = `item-paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+              extraItems.push({
+                id: itemId,
+                photoId: entry.photoId,
+                x: Math.max(0, Math.min(1 - entry.width, entry.x + offset)),
+                y: Math.max(0, Math.min(1 - entry.height, entry.y + offset)),
+                width: entry.width,
+                height: entry.height,
+                rotation: entry.rotation,
+                fitMode: entry.fitMode,
+                zIndex: nextZ,
+                isFrame: entry.isFrame,
+                frameRatio: entry.frameRatio,
+                crop: entry.crop,
+              });
+              nextZ += 1;
+              newSelections.push({ kind: 'plain-item', pageId: page.id, itemId });
+            }
+          }
+          return { ...page, slots, extraItems };
+        }
+
+        // Plain page OR Grid page with Show Grid toggled OFF
+        const targetList = page.kind === 'plain' ? [...page.items] : [...(page.extraItems ?? [])];
+        let nextZ =
+          targetList.length > 0 ? Math.max(...targetList.map((it) => it.zIndex)) + 1 : 1;
+        for (const entry of entries) {
+          const offset = entry.sourcePageId === page.id ? 0.03 : 0;
+          const itemId = `item-paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+          targetList.push({
+            id: itemId,
+            photoId: entry.photoId,
+            x: Math.max(0, Math.min(1 - entry.width, entry.x + offset)),
+            y: Math.max(0, Math.min(1 - entry.height, entry.y + offset)),
+            width: entry.width,
+            height: entry.height,
+            rotation: entry.rotation,
+            fitMode: entry.fitMode,
+            zIndex: nextZ,
+            isFrame: entry.isFrame,
+            frameRatio: entry.frameRatio,
+            crop: entry.crop,
+          });
+          nextZ += 1;
+          newSelections.push({ kind: 'plain-item', pageId: page.id, itemId });
+        }
+        return page.kind === 'plain'
+          ? { ...page, items: targetList }
+          : { ...page, extraItems: targetList };
+      });
+
+      const next: Project = {
+        ...current,
+        photos: nextPhotos,
+        monthlyPages: nextPages,
+        updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+      };
+      projectRef.current = next;
+      setProject(next);
+      setSelection(newSelections[0] ?? null);
+      setMultiSelection(newSelections.length > 1 ? newSelections : []);
+      scheduleAutosave(next);
+      return entries.length;
+    },
+    [scheduleAutosave],
+  );
+
   const clearStatusError = useCallback(() => setStatusError(null), []);
 
   const moveItemToPage = useCallback(
@@ -1643,6 +1924,7 @@ export function useProjectStore() {
     project,
     activePageId: project ? getValidPageId(project, activePageId) : '',
     selection,
+    multiSelection,
     toolSettings,
     exportFormat,
     isImporting,
@@ -1651,6 +1933,12 @@ export function useProjectStore() {
     photoUrls,
     setActivePageId,
     setSelection,
+    setMultiSelection,
+    undo,
+    redo,
+    copySelection,
+    cutSelection,
+    pasteClipboard,
     updateToolSettings,
     setExportFormat,
     clearStatusError,

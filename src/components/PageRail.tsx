@@ -193,6 +193,47 @@ export function PageRail({
                                   </div>
                                 );
                               })}
+                              {page.extraItems &&
+                                page.extraItems.map((item) => {
+                                  const url = item.photoId ? photoUrls[item.photoId] : undefined;
+                                  return (
+                                    <div
+                                      key={item.id}
+                                      className={
+                                        url
+                                          ? 'rail-mini-plain-item'
+                                          : 'rail-mini-plain-item is-empty-frame'
+                                      }
+                                      style={{
+                                        left: `${item.x * 100}%`,
+                                        top: `${item.y * 100}%`,
+                                        width: `${item.width * 100}%`,
+                                        height: `${item.height * 100}%`,
+                                        zIndex: item.zIndex + 2,
+                                      }}
+                                    >
+                                      {url && (
+                                        <img
+                                          src={url}
+                                          alt=""
+                                          className="rail-mini-img"
+                                          style={{
+                                            width:
+                                              item.rotation === 90 || item.rotation === 270
+                                                ? '100cqh'
+                                                : '100%',
+                                            height:
+                                              item.rotation === 90 || item.rotation === 270
+                                                ? '100cqw'
+                                                : '100%',
+                                            transform: `translate(-50%, -50%) rotate(${item.rotation}deg)`,
+                                            objectFit: item.fitMode,
+                                          }}
+                                        />
+                                      )}
+                                    </div>
+                                  );
+                                })}
                             </div>
                           ) : (
                             <div className="rail-mini-plain">
@@ -201,7 +242,11 @@ export function PageRail({
                                 return (
                                   <div
                                     key={item.id}
-                                    className="rail-mini-plain-item"
+                                    className={
+                                      url
+                                        ? 'rail-mini-plain-item'
+                                        : 'rail-mini-plain-item is-empty-frame'
+                                    }
                                     style={{
                                       left: `${item.x * 100}%`,
                                       top: `${item.y * 100}%`,

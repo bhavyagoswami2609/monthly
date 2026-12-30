@@ -472,6 +472,11 @@
   background-color: var(--color-paper-slot-empty);
 }
 
+.rail-mini-plain-item.is-empty-frame {
+  border: 1px dashed var(--color-paper-slot-border);
+  background-color: var(--color-paper-slot-empty);
+}
+
 .rail-mini-zine {
   position: absolute;
   inset: 0;

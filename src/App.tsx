@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { AnnotationLayer } from './components/AnnotationLayer';
 import { ExportBar } from './components/ExportBar';
@@ -60,6 +60,7 @@ export function App() {
     project,
     activePageId,
     selection,
+    multiSelection,
     toolSettings,
     exportFormat,
     isImporting,
@@ -68,6 +69,12 @@ export function App() {
     photoUrls,
     setActivePageId,
     setSelection,
+    setMultiSelection,
+    undo,
+    redo,
+    copySelection,
+    cutSelection,
+    pasteClipboard,
     updateToolSettings,
     setExportFormat,
     clearStatusError,
@@ -89,6 +96,54 @@ export function App() {
   const closeZineGuide = useCallback(() => {
     setZineGuideOpen(false);
   }, []);
+
+  useEffect(() => {
+    if (!project) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+
+      if (mod && key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && key === 'y') {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if (mod && key === 'c' && project.mode === 'monthly') {
+        if (copySelection() > 0) event.preventDefault();
+        return;
+      }
+      if (mod && key === 'x' && project.mode === 'monthly') {
+        if (cutSelection() > 0) event.preventDefault();
+        return;
+      }
+      if (mod && key === 'v' && project.mode === 'monthly') {
+        const destPageId = activePageId || project.monthlyPages[0]?.id;
+        if (destPageId && pasteClipboard(destPageId) > 0) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (key === 'escape') {
+        setSelection(null);
+        setMultiSelection([]);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activePageId, copySelection, cutSelection, pasteClipboard, project, redo, setMultiSelection, setSelection, undo]);
 
   if (!project) {
     return (
@@ -123,6 +178,30 @@ export function App() {
         project.monthlyPages[0] ??
         null);
 
+  const matchesTarget = (
+    a: typeof selection,
+    b: typeof selection,
+  ): boolean => {
+    if (!a || !b || a.kind !== b.kind || a.pageId !== b.pageId) return false;
+    if (a.kind === 'grid-slot' && b.kind === 'grid-slot') return a.slotIndex === b.slotIndex;
+    if (a.kind === 'plain-item' && b.kind === 'plain-item') return a.itemId === b.itemId;
+    if (a.kind === 'label' && b.kind === 'label') return a.labelId === b.labelId;
+    return true;
+  };
+
+  const toggleMultiSelection = (target: NonNullable<typeof selection>) => {
+    const base =
+      multiSelection.length > 0
+        ? multiSelection.filter(Boolean)
+        : selection
+          ? [selection]
+          : [];
+    const exists = base.some((item) => matchesTarget(item, target));
+    const next = exists ? base.filter((item) => !matchesTarget(item, target)) : [...base, target];
+    setMultiSelection(next);
+    setSelection(next[next.length - 1] ?? null);
+  };
+
   const handleSelectPage = (pageId: string) => {
     setActivePageId(pageId);
     if (
@@ -131,10 +210,20 @@ export function App() {
       selection.pageId !== pageId
     ) {
       setSelection(null);
+      setMultiSelection([]);
     }
   };
 
-  const handleSelectOrSwapSlot = (pageId: string, slotIndex: number) => {
+  const handleSelectOrSwapSlot = (pageId: string, slotIndex: number, additive = false) => {
+    if (additive) {
+      const page = project.monthlyPages.find((p) => p.id === pageId && p.kind === 'grid');
+      if (page && page.kind === 'grid' && page.slots[slotIndex]) {
+        toggleMultiSelection({ kind: 'grid-slot', pageId, slotIndex });
+      }
+      return;
+    }
+
+    setMultiSelection([]);
     if (selection?.kind === 'grid-slot') {
       if (selection.pageId === pageId && selection.slotIndex === slotIndex) {
         setSelection(null);
@@ -264,11 +353,17 @@ export function App() {
               photoUrls={photoUrls}
               photos={project.photos}
               selection={selection}
+              multiSelection={multiSelection}
               activeTool={toolSettings.activeTool}
               onSelectOrSwapSlot={handleSelectOrSwapSlot}
-              onSelectExtraItem={(pageId, itemId) =>
-                setSelection({ kind: 'plain-item', pageId, itemId })
-              }
+              onSelectExtraItem={(pageId, itemId, additive) => {
+                if (additive) {
+                  toggleMultiSelection({ kind: 'plain-item', pageId, itemId });
+                } else {
+                  setMultiSelection([]);
+                  setSelection({ kind: 'plain-item', pageId, itemId });
+                }
+              }}
               onMoveExtraItem={(pageId, itemId, x, y) =>
                 dispatch({ type: 'MOVE_PLAIN_ITEM', pageId, itemId, x, y })
               }
@@ -294,11 +389,20 @@ export function App() {
               photoUrls={photoUrls}
               photos={project.photos}
               selection={selection}
+              multiSelection={multiSelection}
               activeTool={toolSettings.activeTool}
-              onSelectItem={(pageId, itemId) =>
-                setSelection({ kind: 'plain-item', pageId, itemId })
-              }
-              onClearSelection={() => setSelection(null)}
+              onSelectItem={(pageId, itemId, additive) => {
+                if (additive) {
+                  toggleMultiSelection({ kind: 'plain-item', pageId, itemId });
+                } else {
+                  setMultiSelection([]);
+                  setSelection({ kind: 'plain-item', pageId, itemId });
+                }
+              }}
+              onClearSelection={() => {
+                setSelection(null);
+                setMultiSelection([]);
+              }}
               onMoveItem={(pageId, itemId, x, y) =>
                 dispatch({ type: 'MOVE_PLAIN_ITEM', pageId, itemId, x, y })
               }
