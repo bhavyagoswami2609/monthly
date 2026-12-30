@@ -294,9 +294,12 @@ export function PlainSheet({
     }
 
     if (active.kind === 'move') {
+      const movedPx = Math.hypot(clientX - active.startClientX, clientY - active.startClientY);
       const rawX = Math.max(0, Math.min(1 - active.width, active.startX + dx));
       const rawY = Math.max(0, Math.min(1 - active.height, active.startY + dy));
-      if (disableSnap) {
+      // Only snap and show guide lines after an actual drag (>4px), never on a simple click/select.
+      if (disableSnap || movedPx <= 4) {
+        if (movedPx <= 4) setSnapGuides([]);
         return { ...active, currentX: rawX, currentY: rawY };
       }
       const siblings = page.items.filter((it) => it.id !== active.itemId);

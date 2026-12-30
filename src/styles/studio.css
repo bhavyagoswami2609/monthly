@@ -774,20 +774,21 @@
   position: absolute;
   pointer-events: none;
   z-index: 1000;
-  background-color: var(--color-accent);
   opacity: 0.85;
 }
 
 .snap-guide-line.is-x {
   top: 0;
   bottom: 0;
-  width: 1px;
+  width: 0;
+  border-left: 1.5px dotted var(--color-accent);
 }
 
 .snap-guide-line.is-y {
   left: 0;
   right: 0;
-  height: 1px;
+  height: 0;
+  border-top: 1.5px dotted var(--color-accent);
 }
 
 /* Windows-style marquee drag-selection box */

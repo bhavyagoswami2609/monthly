@@ -182,11 +182,13 @@ export function GridSheet({
     if (!active || !rect || rect.width <= 0 || rect.height <= 0) return;
     const dx = (e.clientX - active.startClientX) / rect.width;
     const dy = (e.clientY - active.startClientY) / rect.height;
+    const movedPx = Math.hypot(e.clientX - active.startClientX, e.clientY - active.startClientY);
     const rawX = Math.max(0, Math.min(1 - active.width, active.startX + dx));
     const rawY = Math.max(0, Math.min(1 - active.height, active.startY + dy));
     let x = rawX;
     let y = rawY;
-    if (e.altKey) {
+    // Only snap and show guide lines after an actual drag (>4px), never on a simple click/select.
+    if (e.altKey || movedPx <= 4) {
       setAlignGuides([]);
     } else {
       const targets: SnapRect[] = [];
