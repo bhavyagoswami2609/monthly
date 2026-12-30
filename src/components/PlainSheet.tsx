@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { ImagePlus } from 'lucide-react';
+import { computeSnapPosition, type SnapGuide } from '../engine';
 import type {
   ActiveTool,
   FreeformItem,
@@ -140,6 +141,7 @@ export function PlainSheet({
   const dragRef = useRef<DragState>(null);
   const hoveredPageIdRef = useRef<string | null>(null);
   const [dragState, setDragState] = useState<DragState>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [isExternalDragOver, setIsExternalDragOver] = useState(false);
   const [cropItemId, setCropItemId] = useState<string | null>(null);
 
@@ -250,6 +252,7 @@ export function PlainSheet({
     active: Exclude<DragState, null>,
     clientX: number,
     clientY: number,
+    disableSnap = false,
   ): Exclude<DragState, null> => {
     const rect = paperRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return active;
@@ -274,9 +277,15 @@ export function PlainSheet({
     }
 
     if (active.kind === 'move') {
-      const nextX = Math.max(0, Math.min(1 - active.width, active.startX + dx));
-      const nextY = Math.max(0, Math.min(1 - active.height, active.startY + dy));
-      return { ...active, currentX: nextX, currentY: nextY };
+      const rawX = Math.max(0, Math.min(1 - active.width, active.startX + dx));
+      const rawY = Math.max(0, Math.min(1 - active.height, active.startY + dy));
+      if (disableSnap) {
+        return { ...active, currentX: rawX, currentY: rawY };
+      }
+      const siblings = page.items.filter((it) => it.id !== active.itemId);
+      const snapped = computeSnapPosition(rawX, rawY, active.width, active.height, siblings);
+      setSnapGuides(snapped.guides);
+      return { ...active, currentX: snapped.x, currentY: snapped.y };
     }
 
     // Aspect-locked corner resize in normalized page coordinates
@@ -329,10 +338,14 @@ export function PlainSheet({
     if (!active) return;
 
     if (active.kind === 'move') {
-      setHoveredPage(findDropPageId(event.clientX, event.clientY));
+      const overPage = findDropPageId(event.clientX, event.clientY);
+      setHoveredPage(overPage);
+      if (overPage || event.altKey) {
+        setSnapGuides([]);
+      }
     }
 
-    setDrag(computeUpdatedDrag(active, event.clientX, event.clientY));
+    setDrag(computeUpdatedDrag(active, event.clientX, event.clientY, event.altKey));
   };
 
   const handlePointerEnd = (event: React.PointerEvent<HTMLElement>) => {
@@ -344,9 +357,10 @@ export function PlainSheet({
 
     const dropPageId =
       active.kind === 'move' ? findDropPageId(event.clientX, event.clientY) : null;
-    const finalDrag = computeUpdatedDrag(active, event.clientX, event.clientY);
+    const finalDrag = computeUpdatedDrag(active, event.clientX, event.clientY, event.altKey);
 
     setHoveredPage(null);
+    setSnapGuides([]);
     setDrag(null);
 
     if (finalDrag.kind === 'duplicate') {
@@ -724,6 +738,19 @@ export function PlainSheet({
               />
             );
           })()}
+
+        {snapGuides.map((guide, idx) => (
+          <div
+            key={`${guide.axis}-${idx}`}
+            className={`snap-guide-line is-${guide.axis}`}
+            style={
+              guide.axis === 'x'
+                ? { left: `${guide.pos * 100}%` }
+                : { top: `${guide.pos * 100}%` }
+            }
+            aria-hidden="true"
+          />
+        ))}
 
         {children}
       </div>

@@ -44,6 +44,13 @@ export {
 } from './monthlyLayout';
 
 export { swapGridSlots, swapZinePages, type GridSlotAddress } from './swap';
+export {
+  computeSnapPosition,
+  DEFAULT_SNAP_THRESHOLD,
+  type SnapGuide,
+  type SnapRect,
+  type SnapResult,
+} from './snapping';
 
 export {
   addZineSignature,

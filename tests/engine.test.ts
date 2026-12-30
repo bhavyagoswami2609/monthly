@@ -13,6 +13,7 @@ import {
   addZineSignature,
   buildZineImposition,
   classifyAspect,
+  computeSnapPosition,
   computeZinePageCount,
   createEmptyGridPage,
   createEmptyPlainPage,
@@ -561,5 +562,26 @@ describe('date sorting, frames, and multi-photo zines', () => {
     expect(computeZinePageCount(17, 4)).toBe(8);
     expect(computeZinePageCount(24, 6)).toBe(4);
     expect(computeZinePageCount(25, 6)).toBe(8);
+  });
+
+  it('snaps moving items magnetically to paper centers and sibling edges', () => {
+    // Near paper center X (0.5) and center Y (0.5)
+    const centerSnap = computeSnapPosition(0.405, 0.394, 0.2, 0.2, []);
+    expect(centerSnap.x).toBeCloseTo(0.4, 5); // center 0.5
+    expect(centerSnap.y).toBeCloseTo(0.4, 5); // center 0.5
+    expect(centerSnap.guides).toHaveLength(2);
+
+    // Near sibling right edge (0.3)
+    const siblingSnap = computeSnapPosition(0.308, 0.1, 0.2, 0.2, [
+      { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+    ]);
+    expect(siblingSnap.x).toBeCloseTo(0.3, 5);
+    expect(siblingSnap.guides.some((g) => g.axis === 'x' && Math.abs(g.pos - 0.3) < 1e-5)).toBe(true);
+
+    // Outside resistance threshold stays freeform
+    const free = computeSnapPosition(0.35, 0.15, 0.2, 0.2, []);
+    expect(free.x).toBeCloseTo(0.35, 5);
+    expect(free.y).toBeCloseTo(0.15, 5);
+    expect(free.guides).toHaveLength(0);
   });
 });

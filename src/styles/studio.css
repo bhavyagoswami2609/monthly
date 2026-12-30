@@ -750,6 +750,27 @@
   z-index: 4;
 }
 
+/* Figma-style alignment guide lines */
+.snap-guide-line {
+  position: absolute;
+  pointer-events: none;
+  z-index: 1000;
+  background-color: var(--color-accent);
+  opacity: 0.85;
+}
+
+.snap-guide-line.is-x {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.snap-guide-line.is-y {
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
 /* Canva-style Crop Mode Overlay */
 .crop-overlay-backdrop {
   position: absolute;

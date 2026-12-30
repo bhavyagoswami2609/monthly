@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { ImagePlus, LayoutGrid, Square } from 'lucide-react';
-import { getZinePageItems, getZineSubGrid } from '../engine';
+import { computeSnapPosition, getZinePageItems, getZineSubGrid, type SnapGuide, type SnapRect } from '../engine';
 import type {
   ActiveTool,
   FreeformItem,
@@ -95,6 +95,7 @@ export function GridSheet({
   const pendingSlotRef = useRef<number | null>(null);
   const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
   const [snapHoverSlot, setSnapHoverSlot] = useState<number | null>(null);
+  const [alignGuides, setAlignGuides] = useState<SnapGuide[]>([]);
   const [cropTarget, setCropTarget] = useState<
     | { kind: 'grid-slot'; slotIndex: number }
     | { kind: 'plain-item'; itemId: string }
@@ -161,8 +162,33 @@ export function GridSheet({
     if (!active || !rect || rect.width <= 0 || rect.height <= 0) return;
     const dx = (e.clientX - active.startClientX) / rect.width;
     const dy = (e.clientY - active.startClientY) / rect.height;
-    const x = Math.max(0, Math.min(1 - active.width, active.startX + dx));
-    const y = Math.max(0, Math.min(1 - active.height, active.startY + dy));
+    const rawX = Math.max(0, Math.min(1 - active.width, active.startX + dx));
+    const rawY = Math.max(0, Math.min(1 - active.height, active.startY + dy));
+    let x = rawX;
+    let y = rawY;
+    if (e.altKey) {
+      setAlignGuides([]);
+    } else {
+      const targets: SnapRect[] = [];
+      for (const other of page.extraItems ?? []) {
+        if (other.id !== active.itemId) targets.push(other);
+      }
+      // Also align against occupied grid cells on the same sheet.
+      for (let i = 0; i < page.slots.length; i += 1) {
+        if (page.slots[i] !== null) {
+          targets.push({
+            x: (i % page.cols) / page.cols,
+            y: Math.floor(i / page.cols) / page.rows,
+            width: 1 / page.cols,
+            height: 1 / page.rows,
+          });
+        }
+      }
+      const snapped = computeSnapPosition(rawX, rawY, active.width, active.height, targets);
+      x = snapped.x;
+      y = snapped.y;
+      setAlignGuides(snapped.guides);
+    }
     active.currentX = x;
     active.currentY = y;
     setExtraDragState({ itemId: active.itemId, x, y });
@@ -179,6 +205,7 @@ export function GridSheet({
     extraDragRef.current = null;
     setExtraDragState(null);
     setSnapHoverSlot(null);
+    setAlignGuides([]);
 
     if (snapSlot !== null && onSnapExtraToSlot) {
       onSnapExtraToSlot(page.id, active.itemId, snapSlot);
@@ -479,6 +506,19 @@ export function GridSheet({
             ))}
           </div>
         )}
+
+        {alignGuides.map((guide, idx) => (
+          <div
+            key={`${guide.axis}-${idx}`}
+            className={`snap-guide-line is-${guide.axis}`}
+            style={
+              guide.axis === 'x'
+                ? { left: `${guide.pos * 100}%` }
+                : { top: `${guide.pos * 100}%` }
+            }
+            aria-hidden="true"
+          />
+        ))}
 
         {children}
       </div>
