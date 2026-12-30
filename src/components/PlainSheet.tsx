@@ -82,6 +82,7 @@ export interface PlainSheetProps {
   multiSelection?: SelectionTarget[];
   activeTool: ActiveTool;
   onSelectItem: (pageId: string, itemId: string, additive?: boolean) => void;
+  onSelectManyItems?: (itemIds: string[]) => void;
   onDeleteItem?: (pageId: string, itemId: string) => void;
   onClearSelection: () => void;
   onMoveItem: (pageId: string, itemId: string, x: number, y: number) => void;
@@ -120,6 +121,7 @@ export function PlainSheet({
   multiSelection = [],
   activeTool,
   onSelectItem,
+  onSelectManyItems,
   onDeleteItem,
   onClearSelection,
   onMoveItem,
@@ -144,6 +146,18 @@ export function PlainSheet({
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [isExternalDragOver, setIsExternalDragOver] = useState(false);
   const [cropItemId, setCropItemId] = useState<string | null>(null);
+  const [marquee, setMarquee] = useState<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+  const marqueeRef = useRef<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
 
   const aspectRatio = orientation === 'portrait' ? '210 / 297' : '297 / 210';
   const sortedItems = [...page.items].sort((a, b) => a.zIndex - b.zIndex);
@@ -172,9 +186,12 @@ export function PlainSheet({
     if (activeTool !== 'select') return;
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     event.stopPropagation();
-    if (!event.shiftKey) {
-      onSelectItem(page.id, item.id, false);
+    // Handle Shift+click directly in pointerdown because setPointerCapture redirects child click events.
+    if (event.shiftKey) {
+      onSelectItem(page.id, item.id, true);
+      return;
     }
+    onSelectItem(page.id, item.id, false);
     event.currentTarget.setPointerCapture(event.pointerId);
     setHoveredPage(null);
     setDrag({
@@ -410,9 +427,60 @@ export function PlainSheet({
           .filter(Boolean)
           .join(' ')}
         style={{ aspectRatio }}
+        onPointerDown={(e) => {
+          if (activeTool !== 'select' || !onSelectManyItems) return;
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          if (e.target !== e.currentTarget) return;
+          const rect = paperRef.current?.getBoundingClientRect();
+          if (!rect || rect.width <= 0 || rect.height <= 0) return;
+          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          e.currentTarget.setPointerCapture(e.pointerId);
+          const next = { startX: nx, startY: ny, currX: nx, currY: ny };
+          marqueeRef.current = next;
+          setMarquee(next);
+        }}
+        onPointerMove={(e) => {
+          const active = marqueeRef.current;
+          const rect = paperRef.current?.getBoundingClientRect();
+          if (!active || !rect || rect.width <= 0 || rect.height <= 0) return;
+          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          const next = { ...active, currX: nx, currY: ny };
+          marqueeRef.current = next;
+          setMarquee(next);
+        }}
+        onPointerUp={(e) => {
+          const active = marqueeRef.current;
+          if (!active) return;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          marqueeRef.current = null;
+          setMarquee(null);
+          const minX = Math.min(active.startX, active.currX);
+          const maxX = Math.max(active.startX, active.currX);
+          const minY = Math.min(active.startY, active.currY);
+          const maxY = Math.max(active.startY, active.currY);
+          if (maxX - minX < 0.01 && maxY - minY < 0.01) {
+            onClearSelection();
+            return;
+          }
+          const hitIds = page.items
+            .filter((it) => {
+              return !(
+                it.x + it.width < minX ||
+                it.x > maxX ||
+                it.y + it.height < minY ||
+                it.y > maxY
+              );
+            })
+            .map((it) => it.id);
+          onSelectManyItems?.(hitIds);
+        }}
         onClick={(e) => {
           if (e.target === e.currentTarget && activeTool === 'select') {
-            onClearSelection();
+            // Selection clearing is handled in pointerup when marquee drag is tiny.
           }
         }}
         onDragOver={(e) => {
@@ -575,13 +643,11 @@ export function PlainSheet({
                 className="plain-item-media"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (activeTool !== 'select') return;
+                  if (activeTool !== 'select' || e.shiftKey) return;
                   if (isEmptyFrame && isSelected && onFillFrame) {
                     pendingFrameIdRef.current = item.id;
                     frameInputRef.current?.click();
-                    return;
                   }
-                  onSelectItem(page.id, item.id, e.shiftKey);
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
@@ -751,6 +817,19 @@ export function PlainSheet({
             aria-hidden="true"
           />
         ))}
+
+        {marquee && (
+          <div
+            className="marquee-selection-box"
+            style={{
+              left: `${Math.min(marquee.startX, marquee.currX) * 100}%`,
+              top: `${Math.min(marquee.startY, marquee.currY) * 100}%`,
+              width: `${Math.abs(marquee.currX - marquee.startX) * 100}%`,
+              height: `${Math.abs(marquee.currY - marquee.startY) * 100}%`,
+            }}
+            aria-hidden="true"
+          />
+        )}
 
         {children}
       </div>

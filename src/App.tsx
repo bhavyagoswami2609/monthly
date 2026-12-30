@@ -251,10 +251,8 @@ export function App() {
 
   const handleSelectOrSwapSlot = (pageId: string, slotIndex: number, additive = false) => {
     if (additive) {
-      const page = project.monthlyPages.find((p) => p.id === pageId && p.kind === 'grid');
-      if (page && page.kind === 'grid' && page.slots[slotIndex]) {
-        toggleMultiSelection({ kind: 'grid-slot', pageId, slotIndex });
-      }
+      // Allow Shift+click selecting both filled photos and empty/auto-generated grid slots.
+      toggleMultiSelection({ kind: 'grid-slot', pageId, slotIndex });
       return;
     }
 
@@ -399,6 +397,10 @@ export function App() {
                   setSelection({ kind: 'plain-item', pageId, itemId });
                 }
               }}
+              onSelectManyTargets={(targets) => {
+                setMultiSelection(targets);
+                setSelection(targets[targets.length - 1] ?? null);
+              }}
               onDeleteTarget={(target) => {
                 dispatch({ type: 'DELETE_ITEM', target });
                 setSelection(null);
@@ -438,6 +440,15 @@ export function App() {
                   setMultiSelection([]);
                   setSelection({ kind: 'plain-item', pageId, itemId });
                 }
+              }}
+              onSelectManyItems={(itemIds) => {
+                const targets = itemIds.map((itemId) => ({
+                  kind: 'plain-item' as const,
+                  pageId: activePage.id,
+                  itemId,
+                }));
+                setMultiSelection(targets);
+                setSelection(targets[targets.length - 1] ?? null);
               }}
               onDeleteItem={(pageId, itemId) => {
                 dispatch({

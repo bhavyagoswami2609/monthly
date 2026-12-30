@@ -771,6 +771,15 @@
   height: 1px;
 }
 
+/* Windows-style marquee drag-selection box */
+.marquee-selection-box {
+  position: absolute;
+  border: 1.5px solid var(--color-accent);
+  background-color: var(--color-accent-tint);
+  pointer-events: none;
+  z-index: 999;
+}
+
 /* Canva-style Crop Mode Overlay */
 .crop-overlay-backdrop {
   position: absolute;

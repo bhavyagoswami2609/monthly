@@ -60,6 +60,7 @@ export interface GridSheetProps {
   activeTool: ActiveTool;
   onSelectOrSwapSlot: (pageId: string, slotIndex: number, additive?: boolean) => void;
   onSelectExtraItem?: (pageId: string, itemId: string, additive?: boolean) => void;
+  onSelectManyTargets?: (targets: SelectionTarget[]) => void;
   onDeleteTarget?: (target: Exclude<SelectionTarget, null>) => void;
   onMoveExtraItem?: (pageId: string, itemId: string, x: number, y: number) => void;
   onSnapExtraToSlot?: (pageId: string, itemId: string, slotIndex: number) => void;
@@ -83,6 +84,7 @@ export function GridSheet({
   activeTool,
   onSelectOrSwapSlot,
   onSelectExtraItem,
+  onSelectManyTargets,
   onDeleteTarget,
   onMoveExtraItem,
   onSnapExtraToSlot,
@@ -96,6 +98,19 @@ export function GridSheet({
   const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
   const [snapHoverSlot, setSnapHoverSlot] = useState<number | null>(null);
   const [alignGuides, setAlignGuides] = useState<SnapGuide[]>([]);
+  const [marquee, setMarquee] = useState<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+  const marqueeRef = useRef<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    moved: boolean;
+  } | null>(null);
   const [cropTarget, setCropTarget] = useState<
     | { kind: 'grid-slot'; slotIndex: number }
     | { kind: 'plain-item'; itemId: string }
@@ -140,7 +155,12 @@ export function GridSheet({
     if (activeTool !== 'select' || !onMoveExtraItem) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.stopPropagation();
-    onSelectExtraItem?.(page.id, item.id, e.shiftKey);
+    // Handle Shift+click toggle directly without starting a drag.
+    if (e.shiftKey) {
+      onSelectExtraItem?.(page.id, item.id, true);
+      return;
+    }
+    onSelectExtraItem?.(page.id, item.id, false);
     e.currentTarget.setPointerCapture(e.pointerId);
     extraDragRef.current = {
       itemId: item.id,
@@ -251,6 +271,73 @@ export function GridSheet({
           .filter(Boolean)
           .join(' ')}
         style={{ aspectRatio }}
+        onPointerDown={(e) => {
+          if (activeTool !== 'select' || !onSelectManyTargets) return;
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          const targetEl = e.target as HTMLElement | null;
+          if (targetEl?.closest('.grid-extra-item') || targetEl?.closest('.crop-overlay-backdrop')) {
+            return;
+          }
+          const rect = paperRef.current?.getBoundingClientRect();
+          if (!rect || rect.width <= 0 || rect.height <= 0) return;
+          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          marqueeRef.current = { startX: nx, startY: ny, currX: nx, currY: ny, moved: false };
+        }}
+        onPointerMove={(e) => {
+          const active = marqueeRef.current;
+          const rect = paperRef.current?.getBoundingClientRect();
+          if (!active || !rect || rect.width <= 0 || rect.height <= 0) return;
+          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          const moved = active.moved || Math.abs(nx - active.startX) > 0.015 || Math.abs(ny - active.startY) > 0.015;
+          const next = { ...active, currX: nx, currY: ny, moved };
+          marqueeRef.current = next;
+          if (moved) {
+            setMarquee({ startX: next.startX, startY: next.startY, currX: nx, currY: ny });
+          }
+        }}
+        onPointerUp={() => {
+          const active = marqueeRef.current;
+          marqueeRef.current = null;
+          setMarquee(null);
+          if (!active || !active.moved || !onSelectManyTargets) return;
+          const minX = Math.min(active.startX, active.currX);
+          const maxX = Math.max(active.startX, active.currX);
+          const minY = Math.min(active.startY, active.currY);
+          const maxY = Math.max(active.startY, active.currY);
+
+          const hits: SelectionTarget[] = [];
+          for (let i = 0; i < page.slots.length; i += 1) {
+            if (!page.slots[i]) continue;
+            const sx = (i % page.cols) / page.cols;
+            const sy = Math.floor(i / page.cols) / page.rows;
+            const sw = 1 / page.cols;
+            const sh = 1 / page.rows;
+            if (!(sx + sw < minX || sx > maxX || sy + sh < minY || sy > maxY)) {
+              hits.push({ kind: 'grid-slot', pageId: page.id, slotIndex: i });
+            }
+          }
+          for (const extra of page.extraItems ?? []) {
+            if (
+              !(
+                extra.x + extra.width < minX ||
+                extra.x > maxX ||
+                extra.y + extra.height < minY ||
+                extra.y > maxY
+              )
+            ) {
+              hits.push({ kind: 'plain-item', pageId: page.id, itemId: extra.id });
+            }
+          }
+          if (hits.length > 0) {
+            onSelectManyTargets(hits);
+          }
+        }}
+        onPointerCancel={() => {
+          marqueeRef.current = null;
+          setMarquee(null);
+        }}
       >
         <input
           ref={slotInputRef}
@@ -505,6 +592,19 @@ export function GridSheet({
               />
             ))}
           </div>
+        )}
+
+        {marquee && (
+          <div
+            className="marquee-selection-box"
+            style={{
+              left: `${Math.min(marquee.startX, marquee.currX) * 100}%`,
+              top: `${Math.min(marquee.startY, marquee.currY) * 100}%`,
+              width: `${Math.abs(marquee.currX - marquee.startX) * 100}%`,
+              height: `${Math.abs(marquee.currY - marquee.startY) * 100}%`,
+            }}
+            aria-hidden="true"
+          />
         )}
 
         {alignGuides.map((guide, idx) => (
