@@ -10,7 +10,6 @@ import {
   PenTool,
   Plus,
   RotateCw,
-  Scissors,
   Trash2,
   Type,
   Undo2,
@@ -48,7 +47,7 @@ const FONT_SIZES = [14, 18, 24, 32] as const;
 export interface InspectorPanelProps {
   mode: AppMode;
   orientation: Orientation;
-  showCutGuides: boolean;
+  showCutGuides?: boolean;
   showGridOverlay?: boolean;
   keepRatioPagesSeparate?: boolean;
   zinePhotosPerPage?: ZinePhotosPerPage;
@@ -69,7 +68,7 @@ export interface InspectorPanelProps {
   onClearSelection: () => void;
   onUndoStroke: (pageId: string) => void;
   onClearStrokes: (pageId: string) => void;
-  onToggleCutGuides: (show: boolean) => void;
+  onToggleCutGuides?: (show: boolean) => void;
   onToggleGridOverlay?: (show: boolean) => void;
   onOrientationChange: (orientation: Orientation) => void;
   onOpenZineGuide: () => void;
@@ -78,7 +77,6 @@ export interface InspectorPanelProps {
 export function InspectorPanel({
   mode,
   orientation,
-  showCutGuides,
   showGridOverlay = true,
   keepRatioPagesSeparate = false,
   zinePhotosPerPage = 1,
@@ -99,7 +97,6 @@ export function InspectorPanel({
   onClearSelection,
   onUndoStroke,
   onClearStrokes,
-  onToggleCutGuides,
   onToggleGridOverlay,
   onOrientationChange,
   onOpenZineGuide,
@@ -265,7 +262,24 @@ export function InspectorPanel({
             <Type size={15} aria-hidden="true" />
             <span>Type</span>
           </button>
+          <button
+            type="button"
+            className={
+              toolSettings.activeTool === 'delete' ? 'tool-btn is-active is-delete' : 'tool-btn'
+            }
+            aria-pressed={toolSettings.activeTool === 'delete'}
+            onClick={() => onToolSettingsChange({ activeTool: 'delete' })}
+          >
+            <Trash2 size={15} aria-hidden="true" />
+            <span>Delete</span>
+          </button>
         </div>
+
+        {toolSettings.activeTool === 'delete' && (
+          <p className="inspector-hint">
+            Click any photo, slot, or frame on the sheet to remove it. Press Esc to exit.
+          </p>
+        )}
 
         {toolSettings.activeTool === 'draw' && (
           <div className="inspector-subpanel">
@@ -499,18 +513,6 @@ export function InspectorPanel({
 
       <div className="inspector-section">
         <h2 className="inspector-heading">Sheet</h2>
-
-        <label className="inspector-toggle-row">
-          <span className="inspector-toggle-label">
-            <Scissors size={15} aria-hidden="true" />
-            <span>Cut Guides</span>
-          </span>
-          <input
-            type="checkbox"
-            checked={showCutGuides}
-            onChange={(e) => onToggleCutGuides(e.target.checked)}
-          />
-        </label>
 
         {mode === 'monthly' && onToggleGridOverlay && (
           <label className="inspector-toggle-row">

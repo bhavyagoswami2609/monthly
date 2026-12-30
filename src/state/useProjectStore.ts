@@ -857,11 +857,20 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       if (target.kind === 'plain-item') {
         let changed = false;
         const monthlyPages = state.monthlyPages.map((page) => {
-          if (page.id !== target.pageId || page.kind !== 'plain') return page;
-          const nextItems = page.items.filter((item) => item.id !== target.itemId);
-          if (nextItems.length === page.items.length) return page;
-          changed = true;
-          return { ...page, items: nextItems };
+          if (page.id !== target.pageId) return page;
+          if (page.kind === 'plain') {
+            const nextItems = page.items.filter((item) => item.id !== target.itemId);
+            if (nextItems.length === page.items.length) return page;
+            changed = true;
+            return { ...page, items: nextItems };
+          }
+          if (page.extraItems && page.extraItems.length > 0) {
+            const nextExtras = page.extraItems.filter((item) => item.id !== target.itemId);
+            if (nextExtras.length === page.extraItems.length) return page;
+            changed = true;
+            return { ...page, extraItems: nextExtras };
+          }
+          return page;
         });
         if (!changed) return state;
         const photos = pruneUnreferencedPhotos(

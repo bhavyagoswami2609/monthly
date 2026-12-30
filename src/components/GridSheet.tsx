@@ -60,6 +60,7 @@ export interface GridSheetProps {
   activeTool: ActiveTool;
   onSelectOrSwapSlot: (pageId: string, slotIndex: number, additive?: boolean) => void;
   onSelectExtraItem?: (pageId: string, itemId: string, additive?: boolean) => void;
+  onDeleteTarget?: (target: Exclude<SelectionTarget, null>) => void;
   onMoveExtraItem?: (pageId: string, itemId: string, x: number, y: number) => void;
   onSnapExtraToSlot?: (pageId: string, itemId: string, slotIndex: number) => void;
   onCommitCrop?: (
@@ -82,6 +83,7 @@ export function GridSheet({
   activeTool,
   onSelectOrSwapSlot,
   onSelectExtraItem,
+  onDeleteTarget,
   onMoveExtraItem,
   onSnapExtraToSlot,
   onCommitCrop,
@@ -120,6 +122,8 @@ export function GridSheet({
   const aspectRatio = orientation === 'portrait' ? '210 / 297' : '297 / 210';
 
   const findEmptySlotUnderPointer = (clientX: number, clientY: number): number | null => {
+    // When Show Grid is off, disable grid hit-testing and snap behavior completely.
+    if (!showGridOverlay) return null;
     const rect = paperRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     const relX = (clientX - rect.left) / rect.width;
@@ -190,10 +194,15 @@ export function GridSheet({
     slot: GridSlotItem | null,
     additive = false,
   ) => {
-    if (activeTool !== 'select') return;
+    if (activeTool === 'delete') {
+      if (slot && onDeleteTarget) {
+        onDeleteTarget({ kind: 'grid-slot', pageId: page.id, slotIndex });
+      }
+      return;
+    }
+    if (activeTool !== 'select' || !showGridOverlay) return;
 
     if (slot === null && !isSwapArmed && !additive) {
-      if (!showGridOverlay) return;
       pendingSlotRef.current = slotIndex;
       slotInputRef.current?.click();
       return;
@@ -210,6 +219,7 @@ export function GridSheet({
           'sheet-paper',
           orientation === 'landscape' ? 'is-landscape' : '',
           !showGridOverlay ? 'is-grid-hidden' : '',
+          activeTool === 'delete' ? 'is-delete-mode' : '',
         ]
           .filter(Boolean)
           .join(' ')}
@@ -269,7 +279,10 @@ export function GridSheet({
                 key={slotIndex}
                 type="button"
                 className={classNames}
-                disabled={activeTool !== 'select'}
+                disabled={
+                  (activeTool !== 'select' && activeTool !== 'delete') ||
+                  (!showGridOverlay && !slot && activeTool === 'select')
+                }
                 aria-pressed={isSelected}
                 aria-label={
                   slot
@@ -285,6 +298,7 @@ export function GridSheet({
                   }
                 }}
                 onDragOver={(e) => {
+                  if (!showGridOverlay) return;
                   e.preventDefault();
                   e.dataTransfer.dropEffect = 'copy';
                   if (dragOverSlot !== slotIndex) setDragOverSlot(slotIndex);
@@ -293,6 +307,7 @@ export function GridSheet({
                   if (dragOverSlot === slotIndex) setDragOverSlot(null);
                 }}
                 onDrop={(e) => {
+                  if (!showGridOverlay) return;
                   e.preventDefault();
                   setDragOverSlot(null);
                   const files = Array.from(e.dataTransfer.files).filter(
@@ -358,7 +373,14 @@ export function GridSheet({
                     height: `${item.height * 100}%`,
                     zIndex: isDraggingThis ? 999 : item.zIndex,
                   }}
-                  onPointerDown={(e) => startExtraDrag(e, item)}
+                  onPointerDown={(e) => {
+                    if (activeTool === 'delete' && onDeleteTarget) {
+                      e.stopPropagation();
+                      onDeleteTarget({ kind: 'plain-item', pageId: page.id, itemId: item.id });
+                      return;
+                    }
+                    startExtraDrag(e, item);
+                  }}
                   onPointerMove={moveExtraDrag}
                   onPointerUp={endExtraDrag}
                   onPointerCancel={endExtraDrag}

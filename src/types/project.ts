@@ -148,7 +148,7 @@ export type SelectionTarget =
   | null;
 
 export type ExportFormat = 'pdf' | 'print';
-export type ActiveTool = 'select' | 'draw' | 'type';
+export type ActiveTool = 'select' | 'draw' | 'type' | 'delete';
 
 export interface ToolSettings {
   activeTool: ActiveTool;

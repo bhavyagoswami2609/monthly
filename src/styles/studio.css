@@ -1208,7 +1208,7 @@
 
 .tool-switcher {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: var(--space-1);
 }
 
@@ -1235,6 +1235,28 @@
   border-color: var(--color-accent);
   background-color: var(--color-accent-tint);
   color: var(--color-accent);
+}
+
+.sheet-paper.is-delete-mode .grid-slot.is-filled,
+.sheet-paper.is-delete-mode .grid-extra-item,
+.sheet-paper.is-delete-mode .plain-item {
+  cursor: pointer;
+}
+
+.sheet-paper.is-delete-mode .grid-slot.is-filled:hover::after,
+.sheet-paper.is-delete-mode .grid-extra-item:hover,
+.sheet-paper.is-delete-mode .plain-item:hover {
+  outline: 2.5px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.sheet-paper.is-delete-mode .grid-slot.is-filled:hover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-accent-tint);
+  pointer-events: none;
+  z-index: 4;
 }
 
 .inspector-subpanel {

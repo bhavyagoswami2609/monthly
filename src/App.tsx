@@ -135,7 +135,27 @@ export function App() {
         }
         return;
       }
+      if (key === 'delete' || key === 'backspace') {
+        const targets =
+          multiSelection.length > 0
+            ? multiSelection.filter(Boolean)
+            : selection
+              ? [selection]
+              : [];
+        if (targets.length > 0) {
+          event.preventDefault();
+          for (const t of targets) {
+            if (t) dispatch({ type: 'DELETE_ITEM', target: t });
+          }
+          setSelection(null);
+          setMultiSelection([]);
+        }
+        return;
+      }
       if (key === 'escape') {
+        if (toolSettings.activeTool === 'delete') {
+          updateToolSettings({ activeTool: 'select' });
+        }
         setSelection(null);
         setMultiSelection([]);
       }
@@ -143,7 +163,22 @@ export function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activePageId, copySelection, cutSelection, pasteClipboard, project, redo, setMultiSelection, setSelection, undo]);
+  }, [
+    activePageId,
+    copySelection,
+    cutSelection,
+    dispatch,
+    multiSelection,
+    pasteClipboard,
+    project,
+    redo,
+    selection,
+    setMultiSelection,
+    setSelection,
+    toolSettings.activeTool,
+    undo,
+    updateToolSettings,
+  ]);
 
   if (!project) {
     return (
@@ -364,6 +399,11 @@ export function App() {
                   setSelection({ kind: 'plain-item', pageId, itemId });
                 }
               }}
+              onDeleteTarget={(target) => {
+                dispatch({ type: 'DELETE_ITEM', target });
+                setSelection(null);
+                setMultiSelection([]);
+              }}
               onMoveExtraItem={(pageId, itemId, x, y) =>
                 dispatch({ type: 'MOVE_PLAIN_ITEM', pageId, itemId, x, y })
               }
@@ -398,6 +438,14 @@ export function App() {
                   setMultiSelection([]);
                   setSelection({ kind: 'plain-item', pageId, itemId });
                 }
+              }}
+              onDeleteItem={(pageId, itemId) => {
+                dispatch({
+                  type: 'DELETE_ITEM',
+                  target: { kind: 'plain-item', pageId, itemId },
+                });
+                setSelection(null);
+                setMultiSelection([]);
               }}
               onClearSelection={() => {
                 setSelection(null);

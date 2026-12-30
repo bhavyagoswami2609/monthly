@@ -81,6 +81,7 @@ export interface PlainSheetProps {
   multiSelection?: SelectionTarget[];
   activeTool: ActiveTool;
   onSelectItem: (pageId: string, itemId: string, additive?: boolean) => void;
+  onDeleteItem?: (pageId: string, itemId: string) => void;
   onClearSelection: () => void;
   onMoveItem: (pageId: string, itemId: string, x: number, y: number) => void;
   onMoveItemToPage?: (sourcePageId: string, itemId: string, targetPageId: string) => void;
@@ -118,6 +119,7 @@ export function PlainSheet({
   multiSelection = [],
   activeTool,
   onSelectItem,
+  onDeleteItem,
   onClearSelection,
   onMoveItem,
   onMoveItemToPage,
@@ -389,6 +391,7 @@ export function PlainSheet({
           'plain-sheet-paper',
           orientation === 'landscape' ? 'is-landscape' : '',
           isExternalDragOver ? 'is-drag-over' : '',
+          activeTool === 'delete' ? 'is-delete-mode' : '',
         ]
           .filter(Boolean)
           .join(' ')}
@@ -515,7 +518,14 @@ export function PlainSheet({
                 height: `${h * 100}%`,
                 zIndex: isActiveDrag && dragState.kind === 'move' ? 999 : item.zIndex,
               }}
-              onPointerDown={(e) => startMove(e, item)}
+              onPointerDown={(e) => {
+                if (activeTool === 'delete' && onDeleteItem) {
+                  e.stopPropagation();
+                  onDeleteItem(page.id, item.id);
+                  return;
+                }
+                startMove(e, item);
+              }}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerEnd}
               onPointerCancel={handlePointerEnd}
