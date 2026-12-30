@@ -1,0 +1,710 @@
+import { useRef, useState, type ReactNode } from 'react';
+import { ImagePlus } from 'lucide-react';
+import type {
+  ActiveTool,
+  FreeformItem,
+  Orientation,
+  PhotoAsset,
+  PhotoCrop,
+  PlainPage,
+  SelectionTarget,
+} from '../types/project';
+import { CropOverlay } from './CropOverlay';
+
+function getPlainCropTransform(rotation: number, crop?: PhotoCrop): string {
+  if (!crop || (Math.abs(crop.scale - 1) <= 0.001 && Math.abs(crop.offsetX) <= 0.001 && Math.abs(crop.offsetY) <= 0.001)) {
+    return `translate(-50%, -50%) rotate(${rotation}deg)`;
+  }
+  return `translate(calc(-50% + ${crop.offsetX * 100}%), calc(-50% + ${crop.offsetY * 100}%)) scale(${crop.scale}) rotate(${rotation}deg)`;
+}
+
+type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
+type DuplicateEdge = 'n' | 'e' | 's' | 'w';
+
+interface MoveDragState {
+  kind: 'move';
+  itemId: string;
+  startClientX: number;
+  startClientY: number;
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  width: number;
+  height: number;
+}
+
+interface ResizeDragState {
+  kind: 'resize';
+  itemId: string;
+  corner: ResizeCorner;
+  startClientX: number;
+  startClientY: number;
+  startX: number;
+  startY: number;
+  startW: number;
+  startH: number;
+  currentX: number;
+  currentY: number;
+  currentW: number;
+  currentH: number;
+}
+
+interface DuplicateDragState {
+  kind: 'duplicate';
+  itemId: string;
+  edge: DuplicateEdge | 'diagonal';
+  startClientX: number;
+  startClientY: number;
+  sourceX: number;
+  sourceY: number;
+  sourceW: number;
+  sourceH: number;
+  colsDelta: number;
+  rowsDelta: number;
+}
+
+type DragState = MoveDragState | ResizeDragState | DuplicateDragState | null;
+
+const MIN_ITEM_WIDTH = 0.06;
+const MIN_ITEM_HEIGHT = 0.04;
+const DUP_GAP_X = 0.01;
+const DUP_GAP_Y = 0.008;
+
+export interface PlainSheetProps {
+  page: PlainPage;
+  orientation: Orientation;
+  photoUrls: Record<string, string>;
+  photos?: Record<string, PhotoAsset>;
+  selection: SelectionTarget;
+  activeTool: ActiveTool;
+  onSelectItem: (pageId: string, itemId: string) => void;
+  onClearSelection: () => void;
+  onMoveItem: (pageId: string, itemId: string, x: number, y: number) => void;
+  onMoveItemToPage?: (sourcePageId: string, itemId: string, targetPageId: string) => void;
+  onDragHoverPageChange?: (pageId: string | null) => void;
+  onDuplicateFrame?: (pageId: string, itemId: string, colsDelta: number, rowsDelta: number) => void;
+  onFillFrame?: (pageId: string, itemId: string, files: File[]) => void;
+  onDetachFromFrame?: (
+    pageId: string,
+    itemId: string,
+    dropOffset?: { dx: number; dy: number },
+  ) => void;
+  onCommitCrop?: (
+    target: Exclude<SelectionTarget, null | { kind: 'label' }>,
+    crop: PhotoCrop | undefined,
+  ) => void;
+  onResizeItem: (
+    pageId: string,
+    itemId: string,
+    bounds: { x: number; y: number; width: number; height: number },
+  ) => void;
+  onDropFilesToPlainPage: (
+    pageId: string,
+    files: File[],
+    dropPoint?: { x: number; y: number },
+  ) => void;
+  children?: ReactNode;
+}
+
+export function PlainSheet({
+  page,
+  orientation,
+  photoUrls,
+  photos,
+  selection,
+  activeTool,
+  onSelectItem,
+  onClearSelection,
+  onMoveItem,
+  onMoveItemToPage,
+  onDragHoverPageChange,
+  onDuplicateFrame,
+  onFillFrame,
+  onDetachFromFrame,
+  onCommitCrop,
+  onResizeItem,
+  onDropFilesToPlainPage,
+  children,
+}: PlainSheetProps) {
+  const paperRef = useRef<HTMLDivElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const frameInputRef = useRef<HTMLInputElement>(null);
+  const pendingFrameIdRef = useRef<string | null>(null);
+  // Mirror active drag in a ref so fast pointerup events read exact latest coords before React flushes state.
+  const dragRef = useRef<DragState>(null);
+  const hoveredPageIdRef = useRef<string | null>(null);
+  const [dragState, setDragState] = useState<DragState>(null);
+  const [isExternalDragOver, setIsExternalDragOver] = useState(false);
+  const [cropItemId, setCropItemId] = useState<string | null>(null);
+
+  const aspectRatio = orientation === 'portrait' ? '210 / 297' : '297 / 210';
+  const sortedItems = [...page.items].sort((a, b) => a.zIndex - b.zIndex);
+
+  const setDrag = (next: DragState) => {
+    dragRef.current = next;
+    setDragState(next);
+  };
+
+  const setHoveredPage = (pageId: string | null) => {
+    if (hoveredPageIdRef.current !== pageId) {
+      hoveredPageIdRef.current = pageId;
+      onDragHoverPageChange?.(pageId);
+    }
+  };
+
+  const findDropPageId = (clientX: number, clientY: number): string | null => {
+    if (!onMoveItemToPage || typeof document.elementFromPoint !== 'function') return null;
+    const hit = document.elementFromPoint(clientX, clientY);
+    const target = hit?.closest<HTMLElement>('[data-drop-page-id]');
+    const targetPageId = target?.getAttribute('data-drop-page-id') ?? null;
+    return targetPageId && targetPageId !== page.id ? targetPageId : null;
+  };
+
+  const startMove = (event: React.PointerEvent<HTMLDivElement>, item: FreeformItem) => {
+    if (activeTool !== 'select') return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.stopPropagation();
+    onSelectItem(page.id, item.id);
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setHoveredPage(null);
+    setDrag({
+      kind: 'move',
+      itemId: item.id,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX: item.x,
+      startY: item.y,
+      currentX: item.x,
+      currentY: item.y,
+      width: item.width,
+      height: item.height,
+    });
+  };
+
+  const startDuplicate = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    item: FreeformItem,
+    edge: DuplicateEdge | 'diagonal',
+  ) => {
+    if (activeTool !== 'select' || !onDuplicateFrame) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({
+      kind: 'duplicate',
+      itemId: item.id,
+      edge,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      sourceX: item.x,
+      sourceY: item.y,
+      sourceW: item.width,
+      sourceH: item.height,
+      colsDelta: 0,
+      rowsDelta: 0,
+    });
+  };
+
+  const startResize = (
+    event: React.PointerEvent<HTMLButtonElement>,
+    item: FreeformItem,
+    corner: ResizeCorner,
+  ) => {
+    if (activeTool !== 'select') return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    // Shift + drag corner triggers Excel-style diagonal/grid duplication instead of resizing.
+    if (event.shiftKey && onDuplicateFrame) {
+      startDuplicate(event, item, 'diagonal');
+      return;
+    }
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDrag({
+      kind: 'resize',
+      itemId: item.id,
+      corner,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startX: item.x,
+      startY: item.y,
+      startW: item.width,
+      startH: item.height,
+      currentX: item.x,
+      currentY: item.y,
+      currentW: item.width,
+      currentH: item.height,
+    });
+  };
+
+  const computeUpdatedDrag = (
+    active: Exclude<DragState, null>,
+    clientX: number,
+    clientY: number,
+  ): Exclude<DragState, null> => {
+    const rect = paperRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return active;
+
+    const dx = (clientX - active.startClientX) / rect.width;
+    const dy = (clientY - active.startClientY) / rect.height;
+
+    if (active.kind === 'duplicate') {
+      const stepX = active.sourceW + DUP_GAP_X;
+      const stepY = active.sourceH + DUP_GAP_Y;
+      let colsDelta = 0;
+      let rowsDelta = 0;
+      if (active.edge === 'e') colsDelta = Math.max(0, Math.round(dx / stepX));
+      else if (active.edge === 'w') colsDelta = Math.min(0, Math.round(dx / stepX));
+      else if (active.edge === 's') rowsDelta = Math.max(0, Math.round(dy / stepY));
+      else if (active.edge === 'n') rowsDelta = Math.min(0, Math.round(dy / stepY));
+      else {
+        colsDelta = Math.round(dx / stepX);
+        rowsDelta = Math.round(dy / stepY);
+      }
+      return { ...active, colsDelta, rowsDelta };
+    }
+
+    if (active.kind === 'move') {
+      const nextX = Math.max(0, Math.min(1 - active.width, active.startX + dx));
+      const nextY = Math.max(0, Math.min(1 - active.height, active.startY + dy));
+      return { ...active, currentX: nextX, currentY: nextY };
+    }
+
+    // Aspect-locked corner resize in normalized page coordinates
+    const ratio = active.startH / active.startW;
+    const anchorRight = active.startX + active.startW;
+    const anchorBottom = active.startY + active.startH;
+
+    let rawW = active.startW;
+    if (active.corner === 'se' || active.corner === 'ne') {
+      rawW = active.startW + dx;
+    } else {
+      rawW = active.startW - dx;
+    }
+
+    const minW = Math.max(MIN_ITEM_WIDTH, MIN_ITEM_HEIGHT / ratio);
+    const maxWFromX =
+      active.corner === 'se' || active.corner === 'ne'
+        ? 1 - active.startX
+        : anchorRight;
+    const maxHFromY =
+      active.corner === 'se' || active.corner === 'sw'
+        ? 1 - active.startY
+        : anchorBottom;
+    const maxW = Math.min(maxWFromX, maxHFromY / ratio);
+
+    const effectiveMinW = Math.min(minW, maxW);
+    const nextW = Math.max(effectiveMinW, Math.min(maxW, rawW));
+    const nextH = nextW * ratio;
+
+    const nextX =
+      active.corner === 'se' || active.corner === 'ne'
+        ? active.startX
+        : anchorRight - nextW;
+    const nextY =
+      active.corner === 'se' || active.corner === 'sw'
+        ? active.startY
+        : anchorBottom - nextH;
+
+    return {
+      ...active,
+      currentX: nextX,
+      currentY: nextY,
+      currentW: nextW,
+      currentH: nextH,
+    };
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLElement>) => {
+    const active = dragRef.current;
+    if (!active) return;
+
+    if (active.kind === 'move') {
+      setHoveredPage(findDropPageId(event.clientX, event.clientY));
+    }
+
+    setDrag(computeUpdatedDrag(active, event.clientX, event.clientY));
+  };
+
+  const handlePointerEnd = (event: React.PointerEvent<HTMLElement>) => {
+    const active = dragRef.current;
+    if (!active) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+
+    const dropPageId =
+      active.kind === 'move' ? findDropPageId(event.clientX, event.clientY) : null;
+    const finalDrag = computeUpdatedDrag(active, event.clientX, event.clientY);
+
+    setHoveredPage(null);
+    setDrag(null);
+
+    if (finalDrag.kind === 'duplicate') {
+      if (
+        onDuplicateFrame &&
+        (finalDrag.colsDelta !== 0 || finalDrag.rowsDelta !== 0)
+      ) {
+        onDuplicateFrame(page.id, finalDrag.itemId, finalDrag.colsDelta, finalDrag.rowsDelta);
+      }
+      return;
+    }
+
+    if (finalDrag.kind === 'move') {
+      if (dropPageId && onMoveItemToPage) {
+        onMoveItemToPage(page.id, finalDrag.itemId, dropPageId);
+        return;
+      }
+      if (finalDrag.currentX !== finalDrag.startX || finalDrag.currentY !== finalDrag.startY) {
+        onMoveItem(page.id, finalDrag.itemId, finalDrag.currentX, finalDrag.currentY);
+      }
+    } else if (
+      finalDrag.currentX !== finalDrag.startX ||
+      finalDrag.currentY !== finalDrag.startY ||
+      finalDrag.currentW !== finalDrag.startW ||
+      finalDrag.currentH !== finalDrag.startH
+    ) {
+      onResizeItem(page.id, finalDrag.itemId, {
+        x: finalDrag.currentX,
+        y: finalDrag.currentY,
+        width: finalDrag.currentW,
+        height: finalDrag.currentH,
+      });
+    }
+  };
+
+  return (
+    <div className="sheet-stage">
+      <div
+        ref={paperRef}
+        className={[
+          'sheet-paper',
+          'plain-sheet-paper',
+          orientation === 'landscape' ? 'is-landscape' : '',
+          isExternalDragOver ? 'is-drag-over' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        style={{ aspectRatio }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && activeTool === 'select') {
+            onClearSelection();
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (!isExternalDragOver) setIsExternalDragOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsExternalDragOver(false);
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsExternalDragOver(false);
+          const files = Array.from(e.dataTransfer.files).filter(
+            (f) => f.type.startsWith('image/') || !f.type,
+          );
+          if (files.length === 0) return;
+
+          const rect = paperRef.current?.getBoundingClientRect();
+          const dropPoint =
+            rect && rect.width > 0 && rect.height > 0
+              ? {
+                  x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+                  y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+                }
+              : undefined;
+          onDropFilesToPlainPage(page.id, files, dropPoint);
+        }}
+      >
+        <input
+          ref={uploadInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="visually-hidden"
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              onDropFilesToPlainPage(page.id, Array.from(e.target.files));
+              e.target.value = '';
+            }
+          }}
+        />
+
+        <input
+          ref={frameInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="visually-hidden"
+          onChange={(e) => {
+            const targetId = pendingFrameIdRef.current;
+            if (targetId && onFillFrame && e.target.files && e.target.files.length > 0) {
+              onFillFrame(page.id, targetId, Array.from(e.target.files));
+            }
+            pendingFrameIdRef.current = null;
+            e.target.value = '';
+          }}
+        />
+
+        {sortedItems.length === 0 && (
+          <button
+            type="button"
+            className="plain-sheet-empty"
+            onClick={() => {
+              if (activeTool === 'select') {
+                uploadInputRef.current?.click();
+              }
+            }}
+          >
+            <ImagePlus size={22} aria-hidden="true" />
+            <span>Drop non-9:16 photos here or click to place on this freeform sheet</span>
+          </button>
+        )}
+
+        {sortedItems.map((item) => {
+          const isEmptyFrame = !item.photoId;
+          const url = item.photoId ? photoUrls[item.photoId] : undefined;
+          const photoMeta = item.photoId ? photos?.[item.photoId] : undefined;
+          const isSelected =
+            selection?.kind === 'plain-item' &&
+            selection.pageId === page.id &&
+            selection.itemId === item.id;
+
+          const isActiveDrag = dragState?.itemId === item.id;
+          const x =
+            isActiveDrag && dragState.kind !== 'duplicate' ? dragState.currentX : item.x;
+          const y =
+            isActiveDrag && dragState.kind !== 'duplicate' ? dragState.currentY : item.y;
+          const w = isActiveDrag && dragState.kind === 'resize' ? dragState.currentW : item.width;
+          const h = isActiveDrag && dragState.kind === 'resize' ? dragState.currentH : item.height;
+          const isQuarterTurn = item.rotation === 90 || item.rotation === 270;
+
+          return (
+            <div
+              key={item.id}
+              className={[
+                'plain-item',
+                isEmptyFrame ? 'is-empty-frame' : '',
+                isSelected ? 'is-selected' : '',
+                isActiveDrag && dragState.kind === 'move' ? 'is-dragging' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              style={{
+                left: `${x * 100}%`,
+                top: `${y * 100}%`,
+                width: `${w * 100}%`,
+                height: `${h * 100}%`,
+                zIndex: isActiveDrag && dragState.kind === 'move' ? 999 : item.zIndex,
+              }}
+              onPointerDown={(e) => startMove(e, item)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerEnd}
+              onPointerCancel={handlePointerEnd}
+              onDragOver={(e) => {
+                if (!onFillFrame) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={(e) => {
+                if (!onFillFrame) return;
+                const files = Array.from(e.dataTransfer.files).filter(
+                  (f) => f.type.startsWith('image/') || !f.type,
+                );
+                if (files.length === 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setIsExternalDragOver(false);
+                onFillFrame(page.id, item.id, files);
+              }}
+            >
+              <div
+                role="button"
+                tabIndex={activeTool === 'select' ? 0 : -1}
+                aria-pressed={isSelected}
+                aria-label={
+                  isEmptyFrame
+                    ? `Empty ${item.frameRatio ?? ''} frame`
+                    : photoMeta
+                      ? `Freeform photo ${photoMeta.name}`
+                      : 'Freeform photo'
+                }
+                className="plain-item-media"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (activeTool !== 'select') return;
+                  if (isEmptyFrame && isSelected && onFillFrame) {
+                    pendingFrameIdRef.current = item.id;
+                    frameInputRef.current?.click();
+                    return;
+                  }
+                  onSelectItem(page.id, item.id);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  if (!isEmptyFrame && activeTool === 'select' && onCommitCrop) {
+                    setCropItemId(item.id);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && activeTool === 'select') {
+                    e.preventDefault();
+                    onSelectItem(page.id, item.id);
+                  }
+                }}
+              >
+                {url ? (
+                  <img
+                    src={url}
+                    alt={photoMeta?.name ?? 'Freeform print photo'}
+                    draggable={false}
+                    className="sheet-slot-img"
+                    style={{
+                      width: isQuarterTurn ? '100cqh' : '100%',
+                      height: isQuarterTurn ? '100cqw' : '100%',
+                      transform: getPlainCropTransform(item.rotation, item.crop),
+                      objectFit: item.fitMode,
+                    }}
+                  />
+                ) : (
+                  <span className="plain-frame-placeholder" aria-hidden="true">
+                    <ImagePlus size={16} />
+                    <span>{item.frameRatio ?? 'Frame'}</span>
+                  </span>
+                )}
+              </div>
+
+              {isSelected && activeTool === 'select' && (
+                <>
+                  {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+                    <button
+                      key={corner}
+                      type="button"
+                      className={`plain-resize-handle is-${corner}`}
+                      aria-label={`Resize from ${corner} corner (Shift+drag to duplicate grid)`}
+                      title="Drag to resize · Shift+drag to duplicate grid"
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => startResize(e, item, corner)}
+                      onPointerMove={(e) => {
+                        e.stopPropagation();
+                        handlePointerMove(e);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        handlePointerEnd(e);
+                      }}
+                      onPointerCancel={(e) => {
+                        e.stopPropagation();
+                        handlePointerEnd(e);
+                      }}
+                    />
+                  ))}
+                  {onDuplicateFrame &&
+                    (['n', 'e', 's', 'w'] as const).map((edge) => (
+                      <button
+                        key={edge}
+                        type="button"
+                        className={`plain-dup-handle is-${edge}`}
+                        aria-label={`Drag ${edge} edge to duplicate frame`}
+                        title="Drag edge to duplicate frame strip"
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => startDuplicate(e, item, edge)}
+                        onPointerMove={(e) => {
+                          e.stopPropagation();
+                          handlePointerMove(e);
+                        }}
+                        onPointerUp={(e) => {
+                          e.stopPropagation();
+                          handlePointerEnd(e);
+                        }}
+                        onPointerCancel={(e) => {
+                          e.stopPropagation();
+                          handlePointerEnd(e);
+                        }}
+                      />
+                    ))}
+                </>
+              )}
+            </div>
+          );
+        })}
+
+        {dragState?.kind === 'duplicate' &&
+          (() => {
+            const ghosts: Array<{ x: number; y: number; key: string }> = [];
+            const stepX = dragState.sourceW + DUP_GAP_X;
+            const stepY = dragState.sourceH + DUP_GAP_Y;
+            const cMin = Math.min(0, dragState.colsDelta);
+            const cMax = Math.max(0, dragState.colsDelta);
+            const rMin = Math.min(0, dragState.rowsDelta);
+            const rMax = Math.max(0, dragState.rowsDelta);
+            for (let r = rMin; r <= rMax; r += 1) {
+              for (let c = cMin; c <= cMax; c += 1) {
+                if (r === 0 && c === 0) continue;
+                const gx = dragState.sourceX + c * stepX;
+                const gy = dragState.sourceY + r * stepY;
+                if (
+                  gx < -1e-4 ||
+                  gy < -1e-4 ||
+                  gx + dragState.sourceW > 1 + 1e-4 ||
+                  gy + dragState.sourceH > 1 + 1e-4
+                ) {
+                  continue;
+                }
+                ghosts.push({ x: gx, y: gy, key: `${r}-${c}` });
+              }
+            }
+            return ghosts.map((g) => (
+              <div
+                key={g.key}
+                className="plain-dup-ghost"
+                style={{
+                  left: `${g.x * 100}%`,
+                  top: `${g.y * 100}%`,
+                  width: `${dragState.sourceW * 100}%`,
+                  height: `${dragState.sourceH * 100}%`,
+                }}
+              />
+            ));
+          })()}
+
+        {cropItemId &&
+          onCommitCrop &&
+          (() => {
+            const target = page.items.find((it) => it.id === cropItemId);
+            const url = target ? photoUrls[target.photoId] : undefined;
+            if (!target || !url) return null;
+            return (
+              <CropOverlay
+                src={url}
+                alt={photos?.[target.photoId]?.name ?? 'Photo crop'}
+                frameRect={{ x: target.x, y: target.y, width: target.width, height: target.height }}
+                rotation={target.rotation}
+                fitMode={target.fitMode}
+                initialCrop={target.crop}
+                canDetach={Boolean(target.isFrame && onDetachFromFrame)}
+                onDetach={(dropOffset) => {
+                  onDetachFromFrame?.(page.id, target.id, dropOffset);
+                  setCropItemId(null);
+                }}
+                onCommit={(crop) => {
+                  onCommitCrop({ kind: 'plain-item', pageId: page.id, itemId: target.id }, crop);
+                  setCropItemId(null);
+                }}
+                onCancel={() => setCropItemId(null)}
+              />
+            );
+          })()}
+
+        {children}
+      </div>
+    </div>
+  );
+}
