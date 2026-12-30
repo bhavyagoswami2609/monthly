@@ -362,7 +362,13 @@ export function GridSheet({
             gridTemplateRows: `repeat(${page.rows}, 1fr)`,
           }}
         >
-          {page.slots.map((slot, slotIndex) => {
+          {(() => {
+            let lastFilledIndex = -1;
+            for (let i = 0; i < page.slots.length; i += 1) {
+              if (page.slots[i] !== null) lastFilledIndex = i;
+            }
+            return page.slots.map((slot, slotIndex) => {
+            const isTrailingEmpty = slot === null && slotIndex > lastFilledIndex;
             const photoUrl = slot ? photoUrls[slot.photoId] : undefined;
             const photoMeta = slot && photos ? photos[slot.photoId] : undefined;
             const isSelected =
@@ -379,7 +385,7 @@ export function GridSheet({
 
             const classNames = [
               'grid-slot',
-              slot ? 'is-filled' : 'is-empty',
+              slot ? 'is-filled' : isTrailingEmpty ? 'is-empty is-trailing-empty' : 'is-empty',
               isSelected ? 'is-selected' : '',
               isDragTarget ? 'is-drag-over' : '',
               snapHoverSlot === slotIndex ? 'is-snap-hover' : '',
@@ -449,7 +455,8 @@ export function GridSheet({
                 )}
               </button>
             );
-          })}
+          });
+          })()}
         </div>
 
         {page.extraItems && page.extraItems.length > 0 && (
