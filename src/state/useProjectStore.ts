@@ -169,6 +169,17 @@ export type ProjectAction =
       crop?: PhotoCrop;
     }
   | {
+      type: 'UPDATE_PLAIN_ITEMS_BATCH';
+      pageId: string;
+      updates: Array<{
+        itemId: string;
+        x: number;
+        y: number;
+        width?: number;
+        height?: number;
+      }>;
+    }
+  | {
       type: 'SNAP_EXTRA_ITEM_TO_SLOT';
       pageId: string;
       itemId: string;
@@ -697,6 +708,27 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
           return changed ? { ...page, extraItems } : page;
         }
         return page;
+      });
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'UPDATE_PLAIN_ITEMS_BATCH': {
+      if (action.updates.length === 0) return state;
+      const updateMap = new Map(action.updates.map((u) => [u.itemId, u]));
+      let changed = false;
+      const monthlyPages = state.monthlyPages.map((page) => {
+        if (page.id !== action.pageId || page.kind !== 'plain') return page;
+        const items = page.items.map((item) => {
+          const patch = updateMap.get(item.id);
+          if (!patch) return item;
+          const width = Math.max(0.02, Math.min(1, patch.width ?? item.width));
+          const height = Math.max(0.02, Math.min(1, patch.height ?? item.height));
+          const x = Math.max(0, Math.min(1 - width, patch.x));
+          const y = Math.max(0, Math.min(1 - height, patch.y));
+          changed = true;
+          return { ...item, x, y, width, height };
+        });
+        return changed ? { ...page, items } : page;
       });
       return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
     }

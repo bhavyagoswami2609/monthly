@@ -68,7 +68,17 @@ interface DuplicateDragState {
   rowsDelta: number;
 }
 
-type DragState = MoveDragState | ResizeDragState | DuplicateDragState | null;
+interface GroupDragState {
+  kind: 'group-resize' | 'group-move';
+  corner?: ResizeCorner;
+  startClientX: number;
+  startClientY: number;
+  startBounds: { x: number; y: number; width: number; height: number };
+  startItems: Array<{ id: string; x: number; y: number; width: number; height: number }>;
+  currentItems: Array<{ id: string; x: number; y: number; width: number; height: number }>;
+}
+
+type DragState = MoveDragState | ResizeDragState | DuplicateDragState | GroupDragState | null;
 
 const MIN_ITEM_WIDTH = 0.06;
 const MIN_ITEM_HEIGHT = 0.04;
@@ -108,6 +118,10 @@ export interface PlainSheetProps {
     bounds: { x: number; y: number; width: number; height: number },
     cropOptions?: { fitMode: 'cover'; crop: PhotoCrop },
   ) => void;
+  onUpdateItemsBatch?: (
+    pageId: string,
+    updates: Array<{ itemId: string; x: number; y: number; width?: number; height?: number }>,
+  ) => void;
   onDropFilesToPlainPage: (
     pageId: string,
     files: File[],
@@ -136,6 +150,7 @@ export function PlainSheet({
   onDetachFromFrame,
   onCommitCrop,
   onResizeItem,
+  onUpdateItemsBatch,
   onDropFilesToPlainPage,
   children,
 }: PlainSheetProps) {
@@ -165,6 +180,54 @@ export function PlainSheet({
 
   const aspectRatio = orientation === 'portrait' ? '210 / 297' : '297 / 210';
   const sortedItems = [...page.items].sort((a, b) => a.zIndex - b.zIndex);
+
+  const selectedPlainIds = new Set(
+    multiSelection
+      .filter((s): s is { kind: 'plain-item'; pageId: string; itemId: string } =>
+        Boolean(s && s.kind === 'plain-item' && s.pageId === page.id),
+      )
+      .map((s) => s.itemId),
+  );
+  const groupItems =
+    selectedPlainIds.size >= 2 ? sortedItems.filter((it) => selectedPlainIds.has(it.id)) : [];
+  const groupBounds =
+    groupItems.length >= 2
+      ? (() => {
+          const minX = Math.min(...groupItems.map((it) => it.x));
+          const minY = Math.min(...groupItems.map((it) => it.y));
+          const maxX = Math.max(...groupItems.map((it) => it.x + it.width));
+          const maxY = Math.max(...groupItems.map((it) => it.y + it.height));
+          return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        })()
+      : null;
+
+  const startGroupAction = (
+    event: React.PointerEvent<HTMLElement>,
+    kind: 'group-move' | 'group-resize',
+    corner?: ResizeCorner,
+  ) => {
+    if (!groupBounds || activeTool !== 'select' || !onUpdateItemsBatch) return;
+    if (event.button !== 0 && event.pointerType === 'mouse') return;
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const snapshot = groupItems.map((it) => ({
+      id: it.id,
+      x: it.x,
+      y: it.y,
+      width: it.width,
+      height: it.height,
+    }));
+    setDrag({
+      kind,
+      corner,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startBounds: { ...groupBounds },
+      startItems: snapshot,
+      currentItems: snapshot,
+    });
+  };
 
   const setDrag = (next: DragState) => {
     dragRef.current = next;
@@ -285,6 +348,52 @@ export function PlainSheet({
     const dx = (clientX - active.startClientX) / rect.width;
     const dy = (clientY - active.startClientY) / rect.height;
 
+    if (active.kind === 'group-move') {
+      const minDx = -active.startBounds.x;
+      const maxDx = 1 - (active.startBounds.x + active.startBounds.width);
+      const minDy = -active.startBounds.y;
+      const maxDy = 1 - (active.startBounds.y + active.startBounds.height);
+      const clampedDx = Math.max(minDx, Math.min(maxDx, dx));
+      const clampedDy = Math.max(minDy, Math.min(maxDy, dy));
+      return {
+        ...active,
+        currentItems: active.startItems.map((it) => ({
+          ...it,
+          x: it.x + clampedDx,
+          y: it.y + clampedDy,
+        })),
+      };
+    }
+
+    if (active.kind === 'group-resize') {
+      const corner = active.corner ?? 'se';
+      const b = active.startBounds;
+      const anchorX = corner === 'se' || corner === 'ne' ? b.x : b.x + b.width;
+      const anchorY = corner === 'se' || corner === 'sw' ? b.y : b.y + b.height;
+      const rawW = corner === 'se' || corner === 'ne' ? b.width + dx : b.width - dx;
+      const maxScaleX =
+        corner === 'se' || corner === 'ne'
+          ? (1 - anchorX) / b.width
+          : anchorX / b.width;
+      const maxScaleY =
+        corner === 'se' || corner === 'sw'
+          ? (1 - anchorY) / b.height
+          : anchorY / b.height;
+      const maxScale = Math.min(maxScaleX, maxScaleY);
+      const minScale = Math.max(0.08 / b.width, 0.06 / b.height);
+      const scale = Math.max(Math.min(minScale, maxScale), Math.min(maxScale, rawW / b.width));
+      return {
+        ...active,
+        currentItems: active.startItems.map((it) => ({
+          ...it,
+          x: anchorX + (it.x - anchorX) * scale,
+          y: anchorY + (it.y - anchorY) * scale,
+          width: it.width * scale,
+          height: it.height * scale,
+        })),
+      };
+    }
+
     if (active.kind === 'duplicate') {
       const stepX = active.sourceW + DUP_GAP_X;
       const stepY = active.sourceH + DUP_GAP_Y;
@@ -314,6 +423,10 @@ export function PlainSheet({
       const snapped = computeSnapPosition(rawX, rawY, active.width, active.height, siblings);
       setSnapGuides(snapped.guides);
       return { ...active, currentX: snapped.x, currentY: snapped.y };
+    }
+
+    if (active.kind !== 'resize') {
+      return active;
     }
 
     // Shift + corner on a filled photo crops the frame freely while compensating scale so the photo stays the same size.
@@ -431,6 +544,22 @@ export function PlainSheet({
     setSnapGuides([]);
     setDrag(null);
 
+    if (finalDrag.kind === 'group-move' || finalDrag.kind === 'group-resize') {
+      if (onUpdateItemsBatch) {
+        onUpdateItemsBatch(
+          page.id,
+          finalDrag.currentItems.map((it) => ({
+            itemId: it.id,
+            x: it.x,
+            y: it.y,
+            width: it.width,
+            height: it.height,
+          })),
+        );
+      }
+      return;
+    }
+
     if (finalDrag.kind === 'duplicate') {
       if (
         onDuplicateFrame &&
@@ -450,10 +579,11 @@ export function PlainSheet({
         onMoveItem(page.id, finalDrag.itemId, finalDrag.currentX, finalDrag.currentY);
       }
     } else if (
-      finalDrag.currentX !== finalDrag.startX ||
-      finalDrag.currentY !== finalDrag.startY ||
-      finalDrag.currentW !== finalDrag.startW ||
-      finalDrag.currentH !== finalDrag.startH
+      finalDrag.kind === 'resize' &&
+      (finalDrag.currentX !== finalDrag.startX ||
+        finalDrag.currentY !== finalDrag.startY ||
+        finalDrag.currentW !== finalDrag.startW ||
+        finalDrag.currentH !== finalDrag.startH)
     ) {
       onResizeItem(
         page.id,
@@ -634,13 +764,31 @@ export function PlainSheet({
           );
           const isSelected = isPrimarySelected || isMultiSelected;
 
-          const isActiveDrag = dragState?.itemId === item.id;
-          const x =
-            isActiveDrag && dragState.kind !== 'duplicate' ? dragState.currentX : item.x;
-          const y =
-            isActiveDrag && dragState.kind !== 'duplicate' ? dragState.currentY : item.y;
-          const w = isActiveDrag && dragState.kind === 'resize' ? dragState.currentW : item.width;
-          const h = isActiveDrag && dragState.kind === 'resize' ? dragState.currentH : item.height;
+          const groupPreview =
+            dragState && (dragState.kind === 'group-move' || dragState.kind === 'group-resize')
+              ? dragState.currentItems.find((it) => it.id === item.id)
+              : undefined;
+          const isActiveDrag = dragState && 'itemId' in dragState && dragState.itemId === item.id;
+          const x = groupPreview
+            ? groupPreview.x
+            : isActiveDrag && dragState.kind !== 'duplicate'
+              ? dragState.currentX
+              : item.x;
+          const y = groupPreview
+            ? groupPreview.y
+            : isActiveDrag && dragState.kind !== 'duplicate'
+              ? dragState.currentY
+              : item.y;
+          const w = groupPreview
+            ? groupPreview.width
+            : isActiveDrag && dragState.kind === 'resize'
+              ? dragState.currentW
+              : item.width;
+          const h = groupPreview
+            ? groupPreview.height
+            : isActiveDrag && dragState.kind === 'resize'
+              ? dragState.currentH
+              : item.height;
           const isQuarterTurn = item.rotation === 90 || item.rotation === 270;
 
           return (
@@ -752,7 +900,7 @@ export function PlainSheet({
                 )}
               </div>
 
-              {isSelected && activeTool === 'select' && (
+              {isSelected && !groupBounds && activeTool === 'select' && (
                 <>
                   {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
                     <button
@@ -894,6 +1042,58 @@ export function PlainSheet({
             aria-hidden="true"
           />
         ))}
+
+        {groupBounds && activeTool === 'select' && (
+          (() => {
+            const liveItems =
+              dragState && (dragState.kind === 'group-move' || dragState.kind === 'group-resize')
+                ? dragState.currentItems
+                : groupItems;
+            const minX = Math.min(...liveItems.map((it) => it.x));
+            const minY = Math.min(...liveItems.map((it) => it.y));
+            const maxX = Math.max(...liveItems.map((it) => it.x + it.width));
+            const maxY = Math.max(...liveItems.map((it) => it.y + it.height));
+            return (
+              <div
+                className="plain-group-box"
+                style={{
+                  left: `${minX * 100}%`,
+                  top: `${minY * 100}%`,
+                  width: `${(maxX - minX) * 100}%`,
+                  height: `${(maxY - minY) * 100}%`,
+                }}
+                onPointerDown={(e) => startGroupAction(e, 'group-move')}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerEnd}
+                onPointerCancel={handlePointerEnd}
+              >
+                {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => (
+                  <button
+                    key={corner}
+                    type="button"
+                    className={`plain-resize-handle is-${corner}`}
+                    aria-label={`Scale selected group from ${corner} corner`}
+                    title="Drag to scale selected group together"
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => startGroupAction(e, 'group-resize', corner)}
+                    onPointerMove={(e) => {
+                      e.stopPropagation();
+                      handlePointerMove(e);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      handlePointerEnd(e);
+                    }}
+                    onPointerCancel={(e) => {
+                      e.stopPropagation();
+                      handlePointerEnd(e);
+                    }}
+                  />
+                ))}
+              </div>
+            );
+          })()
+        )}
 
         {marquee && (
           <div

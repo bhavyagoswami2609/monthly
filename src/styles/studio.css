@@ -782,6 +782,19 @@
   border-top: 1.5px dotted var(--color-accent);
 }
 
+/* Multi-selection group bounding box */
+.plain-group-box {
+  position: absolute;
+  border: 1.5px dashed var(--color-accent);
+  cursor: grab;
+  z-index: 950;
+  touch-action: none;
+}
+
+.plain-group-box:active {
+  cursor: grabbing;
+}
+
 /* Windows-style marquee drag-selection box */
 .marquee-selection-box {
   position: absolute;

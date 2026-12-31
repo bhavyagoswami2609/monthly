@@ -501,6 +501,9 @@ export function App() {
                   ...(cropOptions ? { fitMode: cropOptions.fitMode, crop: cropOptions.crop } : {}),
                 })
               }
+              onUpdateItemsBatch={(pageId, updates) =>
+                dispatch({ type: 'UPDATE_PLAIN_ITEMS_BATCH', pageId, updates })
+              }
               onDropFilesToPlainPage={(pageId, files, dropPoint) =>
                 void dropFilesToPlainPage(pageId, files, dropPoint)
               }
