@@ -64,6 +64,11 @@ export interface GridSheetProps {
   onDeleteTarget?: (target: Exclude<SelectionTarget, null>) => void;
   onMoveExtraItem?: (pageId: string, itemId: string, x: number, y: number) => void;
   onSnapExtraToSlot?: (pageId: string, itemId: string, slotIndex: number) => void;
+  onDetachFromSlot?: (
+    pageId: string,
+    slotIndex: number,
+    dropOffset?: { dx: number; dy: number },
+  ) => void;
   onCommitCrop?: (
     target: Exclude<SelectionTarget, null | { kind: 'label' }>,
     crop: PhotoCrop | undefined,
@@ -88,6 +93,7 @@ export function GridSheet({
   onDeleteTarget,
   onMoveExtraItem,
   onSnapExtraToSlot,
+  onDetachFromSlot,
   onCommitCrop,
   onUploadToSlot,
   children,
@@ -369,8 +375,14 @@ export function GridSheet({
             for (let i = 0; i < page.slots.length; i += 1) {
               if (page.slots[i] !== null) lastFilledIndex = i;
             }
+            const hasExtras = Boolean(page.extraItems && page.extraItems.length > 0);
+            // If the page is a completely empty grid page, all frames exist and should be visible.
+            // If the page has photos, only show grid frames for rows that actually contain grid photos.
+            const isEmptyGridPage = lastFilledIndex === -1 && !hasExtras;
+            const usedRows = lastFilledIndex === -1 ? 0 : Math.floor(lastFilledIndex / page.cols) + 1;
             return page.slots.map((slot, slotIndex) => {
-            const isTrailingEmpty = slot === null && slotIndex > lastFilledIndex;
+            const row = Math.floor(slotIndex / page.cols);
+            const isUnusedRow = slot === null && !isEmptyGridPage && row >= usedRows;
             const photoUrl = slot ? photoUrls[slot.photoId] : undefined;
             const photoMeta = slot && photos ? photos[slot.photoId] : undefined;
             const isSelected =
@@ -387,7 +399,7 @@ export function GridSheet({
 
             const classNames = [
               'grid-slot',
-              slot ? 'is-filled' : isTrailingEmpty ? 'is-empty is-trailing-empty' : 'is-empty',
+              slot ? 'is-filled' : isUnusedRow ? 'is-empty is-unused-row' : 'is-empty',
               isSelected ? 'is-selected' : '',
               isDragTarget ? 'is-drag-over' : '',
               snapHoverSlot === slotIndex ? 'is-snap-hover' : '',
@@ -556,6 +568,11 @@ export function GridSheet({
                   rotation={slot.rotation}
                   fitMode={slot.fitMode}
                   initialCrop={slot.crop}
+                  canDetach={Boolean(onDetachFromSlot)}
+                  onDetach={(dropOffset) => {
+                    onDetachFromSlot?.(page.id, cropTarget.slotIndex, dropOffset);
+                    setCropTarget(null);
+                  }}
                   onCommit={(crop) => {
                     onCommitCrop({ kind: 'grid-slot', pageId: page.id, slotIndex: cropTarget.slotIndex }, crop);
                     setCropTarget(null);

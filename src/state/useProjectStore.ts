@@ -137,6 +137,12 @@ export type ProjectAction =
       itemId: string;
       dropOffset?: { dx: number; dy: number };
     }
+  | {
+      type: 'DETACH_PHOTO_FROM_SLOT';
+      pageId: string;
+      slotIndex: number;
+      dropOffset?: { dx: number; dy: number };
+    }
   | { type: 'SWAP_GRID_SLOTS'; source: GridSlotAddress; target: GridSlotAddress }
   | {
       type: 'MOVE_ITEM_TO_PAGE';
@@ -463,19 +469,31 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
         changed = true;
         const nextZ =
           page.items.length > 0 ? Math.max(...page.items.map((it) => it.zIndex)) + 1 : 1;
+        const asset = state.photos[source.photoId];
+        const aspect = asset?.aspectRatio && asset.aspectRatio > 0 ? asset.aspectRatio : 1;
+        const pagePt = state.orientation === 'portrait' ? { width: 595.28, height: 841.89 } : { width: 841.89, height: 595.28 };
+        // Compute loose photo size from the original natural aspect ratio (never distorted).
+        const targetArea = (595.28 / 5) * (841.89 / 4);
+        let physW = Math.sqrt(targetArea * aspect);
+        let physH = physW / aspect;
+        const scale = Math.min(1, (pagePt.width * 0.46) / physW, (pagePt.height * 0.27) / physH);
+        physW *= scale;
+        physH *= scale;
+        const width = physW / pagePt.width;
+        const height = physH / pagePt.height;
         const dx = action.dropOffset?.dx ?? 0.05;
         const dy = action.dropOffset?.dy ?? 0.05;
-        const detachedX = Math.max(0, Math.min(1 - source.width, source.x + dx));
-        const detachedY = Math.max(0, Math.min(1 - source.height, source.y + dy));
+        const detachedX = Math.max(0, Math.min(1 - width, source.x + source.width / 2 - width / 2 + dx));
+        const detachedY = Math.max(0, Math.min(1 - height, source.y + source.height / 2 - height / 2 + dy));
         const detachedPhoto = {
           id: `item-detached-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
           photoId: source.photoId,
           x: detachedX,
           y: detachedY,
-          width: source.width,
-          height: source.height,
-          rotation: source.rotation,
-          fitMode: source.fitMode,
+          width,
+          height,
+          rotation: 0 as RotationDeg,
+          fitMode: 'contain' as const,
           zIndex: nextZ,
           crop: undefined,
         };
@@ -483,6 +501,52 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
           it.id === action.itemId ? { ...it, photoId: '', crop: undefined, isFrame: true } : it,
         );
         return { ...page, items: [...nextItems, detachedPhoto] };
+      });
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'DETACH_PHOTO_FROM_SLOT': {
+      let changed = false;
+      const monthlyPages = state.monthlyPages.map((page) => {
+        if (page.id !== action.pageId || page.kind !== 'grid') return page;
+        const slot = page.slots[action.slotIndex];
+        if (!slot || !slot.photoId) return page;
+        changed = true;
+        const asset = state.photos[slot.photoId];
+        const aspect = asset?.aspectRatio && asset.aspectRatio > 0 ? asset.aspectRatio : 1;
+        const pagePt = state.orientation === 'portrait' ? { width: 595.28, height: 841.89 } : { width: 841.89, height: 595.28 };
+        // Compute loose photo size from the original natural aspect ratio.
+        const targetArea = (595.28 / 5) * (841.89 / 4);
+        let physW = Math.sqrt(targetArea * aspect);
+        let physH = physW / aspect;
+        const scale = Math.min(1, (pagePt.width * 0.46) / physW, (pagePt.height * 0.27) / physH);
+        physW *= scale;
+        physH *= scale;
+        const width = physW / pagePt.width;
+        const height = physH / pagePt.height;
+        const slotX = (action.slotIndex % page.cols) / page.cols;
+        const slotY = Math.floor(action.slotIndex / page.cols) / page.rows;
+        const slotW = 1 / page.cols;
+        const slotH = 1 / page.rows;
+        const dx = action.dropOffset?.dx ?? 0.04;
+        const dy = action.dropOffset?.dy ?? 0.04;
+        const extras = page.extraItems ?? [];
+        const nextZ = extras.length > 0 ? Math.max(...extras.map((it) => it.zIndex)) + 1 : 1;
+        const detachedPhoto = {
+          id: `item-detached-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          photoId: slot.photoId,
+          x: Math.max(0, Math.min(1 - width, slotX + slotW / 2 - width / 2 + dx)),
+          y: Math.max(0, Math.min(1 - height, slotY + slotH / 2 - height / 2 + dy)),
+          width,
+          height,
+          rotation: 0 as RotationDeg,
+          fitMode: 'contain' as const,
+          zIndex: nextZ,
+          crop: undefined,
+        };
+        const nextSlots = [...page.slots];
+        nextSlots[action.slotIndex] = null;
+        return { ...page, slots: nextSlots, extraItems: [...extras, detachedPhoto] };
       });
       return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
     }

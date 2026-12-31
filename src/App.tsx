@@ -135,7 +135,12 @@ export function App() {
         }
         return;
       }
-      if (key === 'delete' || key === 'backspace') {
+      if (
+        key === 'delete' ||
+        key === 'backspace' ||
+        event.code === 'Delete' ||
+        event.code === 'Backspace'
+      ) {
         const targets =
           multiSelection.length > 0
             ? multiSelection.filter(Boolean)
@@ -412,6 +417,10 @@ export function App() {
               onSnapExtraToSlot={(pageId, itemId, slotIndex) => {
                 dispatch({ type: 'SNAP_EXTRA_ITEM_TO_SLOT', pageId, itemId, slotIndex });
                 setSelection({ kind: 'grid-slot', pageId, slotIndex });
+              }}
+              onDetachFromSlot={(pageId, slotIndex, dropOffset) => {
+                dispatch({ type: 'DETACH_PHOTO_FROM_SLOT', pageId, slotIndex, dropOffset });
+                setSelection(null);
               }}
               onCommitCrop={(target, crop) =>
                 dispatch({ type: 'SET_ITEM_CROP', target, crop })

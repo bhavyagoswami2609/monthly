@@ -794,7 +794,7 @@ export function PlainSheet({
                 rotation={target.rotation}
                 fitMode={target.fitMode}
                 initialCrop={target.crop}
-                canDetach={Boolean(target.isFrame && onDetachFromFrame)}
+                canDetach={Boolean(onDetachFromFrame)}
                 onDetach={(dropOffset) => {
                   onDetachFromFrame?.(page.id, target.id, dropOffset);
                   setCropItemId(null);
