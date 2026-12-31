@@ -165,6 +165,8 @@ export type ProjectAction =
       pageId: string;
       itemId: string;
       bounds: { x: number; y: number; width: number; height: number };
+      fitMode?: 'cover' | 'contain';
+      crop?: PhotoCrop;
     }
   | {
       type: 'SNAP_EXTRA_ITEM_TO_SLOT';
@@ -673,7 +675,15 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
               const x = Math.max(0, Math.min(1 - width, action.bounds.x));
               const y = Math.max(0, Math.min(1 - height, action.bounds.y));
               changed = true;
-              return { ...item, x, y, width, height };
+              return {
+                ...item,
+                x,
+                y,
+                width,
+                height,
+                ...(action.fitMode ? { fitMode: action.fitMode } : {}),
+                ...(action.crop !== undefined ? { crop: action.crop } : {}),
+              };
             },
           );
         if (page.kind === 'plain') {

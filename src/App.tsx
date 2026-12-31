@@ -492,8 +492,14 @@ export function App() {
               onCommitCrop={(target, crop) =>
                 dispatch({ type: 'SET_ITEM_CROP', target, crop })
               }
-              onResizeItem={(pageId, itemId, bounds) =>
-                dispatch({ type: 'RESIZE_PLAIN_ITEM', pageId, itemId, bounds })
+              onResizeItem={(pageId, itemId, bounds, cropOptions) =>
+                dispatch({
+                  type: 'RESIZE_PLAIN_ITEM',
+                  pageId,
+                  itemId,
+                  bounds,
+                  ...(cropOptions ? { fitMode: cropOptions.fitMode, crop: cropOptions.crop } : {}),
+                })
               }
               onDropFilesToPlainPage={(pageId, files, dropPoint) =>
                 void dropFilesToPlainPage(pageId, files, dropPoint)

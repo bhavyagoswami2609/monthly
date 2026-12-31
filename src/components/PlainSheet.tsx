@@ -39,16 +39,19 @@ interface ResizeDragState {
   kind: 'resize';
   itemId: string;
   corner: ResizeCorner;
+  cropMode: boolean; // true when Shift+dragging a filled photo corner to crop instead of scaling
   startClientX: number;
   startClientY: number;
   startX: number;
   startY: number;
   startW: number;
   startH: number;
+  startCropScale: number;
   currentX: number;
   currentY: number;
   currentW: number;
   currentH: number;
+  currentCropScale: number;
 }
 
 interface DuplicateDragState {
@@ -103,6 +106,7 @@ export interface PlainSheetProps {
     pageId: string,
     itemId: string,
     bounds: { x: number; y: number; width: number; height: number },
+    cropOptions?: { fitMode: 'cover'; crop: PhotoCrop },
   ) => void;
   onDropFilesToPlainPage: (
     pageId: string,
@@ -240,11 +244,12 @@ export function PlainSheet({
   ) => {
     if (activeTool !== 'select') return;
     if (event.button !== 0 && event.pointerType === 'mouse') return;
-    // Shift + drag corner triggers Excel-style diagonal/grid duplication instead of resizing.
-    if (event.shiftKey && onDuplicateFrame) {
+    // Empty frames keep Shift+corner for diagonal/grid duplication; filled photos crop on Shift+corner!
+    if (event.shiftKey && !item.photoId && onDuplicateFrame) {
       startDuplicate(event, item, 'diagonal');
       return;
     }
+    const cropMode = Boolean(event.shiftKey && item.photoId);
     event.stopPropagation();
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -252,16 +257,19 @@ export function PlainSheet({
       kind: 'resize',
       itemId: item.id,
       corner,
+      cropMode,
       startClientX: event.clientX,
       startClientY: event.clientY,
       startX: item.x,
       startY: item.y,
       startW: item.width,
       startH: item.height,
+      startCropScale: item.crop?.scale ?? 1,
       currentX: item.x,
       currentY: item.y,
       currentW: item.width,
       currentH: item.height,
+      currentCropScale: item.crop?.scale ?? 1,
     });
   };
 
@@ -306,6 +314,46 @@ export function PlainSheet({
       const snapped = computeSnapPosition(rawX, rawY, active.width, active.height, siblings);
       setSnapGuides(snapped.guides);
       return { ...active, currentX: snapped.x, currentY: snapped.y };
+    }
+
+    // Shift + corner on a filled photo crops the frame freely while compensating scale so the photo stays the same size.
+    if (active.cropMode) {
+      const anchorRight = active.startX + active.startW;
+      const anchorBottom = active.startY + active.startH;
+
+      let nextX = active.startX;
+      let nextY = active.startY;
+      let nextW = active.startW;
+      let nextH = active.startH;
+
+      if (active.corner === 'se' || active.corner === 'ne') {
+        nextW = Math.max(MIN_ITEM_WIDTH, Math.min(1 - active.startX, active.startW + dx));
+      } else {
+        const clampedX = Math.max(0, Math.min(anchorRight - MIN_ITEM_WIDTH, active.startX + dx));
+        nextX = clampedX;
+        nextW = anchorRight - clampedX;
+      }
+
+      if (active.corner === 'se' || active.corner === 'sw') {
+        nextH = Math.max(MIN_ITEM_HEIGHT, Math.min(1 - active.startY, active.startH + dy));
+      } else {
+        const clampedY = Math.max(0, Math.min(anchorBottom - MIN_ITEM_HEIGHT, active.startY + dy));
+        nextY = clampedY;
+        nextH = anchorBottom - clampedY;
+      }
+
+      // Scale compensation keeps the image at its original physical size on paper while cropping.
+      const scaleCompensation = Math.max(active.startW / nextW, active.startH / nextH);
+      const nextCropScale = Math.max(1, Math.min(4, active.startCropScale * scaleCompensation));
+
+      return {
+        ...active,
+        currentX: nextX,
+        currentY: nextY,
+        currentW: nextW,
+        currentH: nextH,
+        currentCropScale: nextCropScale,
+      };
     }
 
     // Aspect-locked corner resize in normalized page coordinates
@@ -407,12 +455,22 @@ export function PlainSheet({
       finalDrag.currentW !== finalDrag.startW ||
       finalDrag.currentH !== finalDrag.startH
     ) {
-      onResizeItem(page.id, finalDrag.itemId, {
-        x: finalDrag.currentX,
-        y: finalDrag.currentY,
-        width: finalDrag.currentW,
-        height: finalDrag.currentH,
-      });
+      onResizeItem(
+        page.id,
+        finalDrag.itemId,
+        {
+          x: finalDrag.currentX,
+          y: finalDrag.currentY,
+          width: finalDrag.currentW,
+          height: finalDrag.currentH,
+        },
+        finalDrag.cropMode
+          ? {
+              fitMode: 'cover',
+              crop: { scale: finalDrag.currentCropScale, offsetX: 0, offsetY: 0 },
+            }
+          : undefined,
+      );
     }
   };
 
@@ -674,8 +732,16 @@ export function PlainSheet({
                     style={{
                       width: isQuarterTurn ? '100cqh' : '100%',
                       height: isQuarterTurn ? '100cqw' : '100%',
-                      transform: getPlainCropTransform(item.rotation, item.crop),
-                      objectFit: item.fitMode,
+                      transform: getPlainCropTransform(
+                        item.rotation,
+                        isActiveDrag && dragState.kind === 'resize' && dragState.cropMode
+                          ? { scale: dragState.currentCropScale, offsetX: 0, offsetY: 0 }
+                          : item.crop,
+                      ),
+                      objectFit:
+                        isActiveDrag && dragState.kind === 'resize' && dragState.cropMode
+                          ? 'cover'
+                          : item.fitMode,
                     }}
                   />
                 ) : (
@@ -693,8 +759,16 @@ export function PlainSheet({
                       key={corner}
                       type="button"
                       className={`plain-resize-handle is-${corner}`}
-                      aria-label={`Resize from ${corner} corner (Shift+drag to duplicate grid)`}
-                      title="Drag to resize · Shift+drag to duplicate grid"
+                      aria-label={
+                        isEmptyFrame
+                          ? `Resize from ${corner} corner (Shift+drag to duplicate grid)`
+                          : `Resize from ${corner} corner (Shift+drag to crop)`
+                      }
+                      title={
+                        isEmptyFrame
+                          ? 'Drag to resize · Shift+drag to duplicate grid'
+                          : 'Drag to resize · Shift+drag to crop'
+                      }
                       onClick={(e) => e.stopPropagation()}
                       onPointerDown={(e) => startResize(e, item, corner)}
                       onPointerMove={(e) => {
