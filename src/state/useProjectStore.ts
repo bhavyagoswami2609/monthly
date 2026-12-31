@@ -4,9 +4,10 @@ import {
   addMonthlyPage,
   addPhotosToPlainPage,
   addZineSignature,
-  createEmptyGridPage,
+  createEmptyPlainPage,
   createEmptyZinePage,
   createFrameItem,
+  createFramedGridPlainPage,
   deleteMonthlyPage,
   duplicateFrameCopies,
   getDefaultZineItemForPhoto,
@@ -14,6 +15,7 @@ import {
   importPhotosIntoMonthlyProject,
   importPhotosIntoZineProject,
   moveMonthlyItemToPage,
+  packPhotosIntoFramePages,
   placePhotoInGridSlot,
   repackZinePages,
   rotateFreeformItem,
@@ -98,7 +100,7 @@ export function createEmptyProject({
     keepRatioPagesSeparate: false,
     zinePhotosPerPage,
     photos: {},
-    monthlyPages: [createEmptyGridPage(orientation)],
+    monthlyPages: [createEmptyPlainPage()],
     zinePages: [1, 2, 3, 4].map((pageNumber) => createEmptyZinePage(pageNumber)),
     createdAt: now,
     updatedAt: now,
@@ -355,6 +357,23 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       if (action.photos.length === 0) return state;
       const photos = registerPhotos(state.photos, action.photos);
       if (state.mode === 'monthly') {
+        const hasFilledLegacyGrid = state.monthlyPages.some(
+          (p) => p.kind === 'grid' && p.slots.some((s) => s !== null),
+        );
+        if (!hasFilledLegacyGrid) {
+          const { pages } = packPhotosIntoFramePages(
+            state.monthlyPages,
+            action.photos,
+            state.orientation,
+            { keepRatioPagesSeparate: state.keepRatioPagesSeparate },
+          );
+          return {
+            ...state,
+            photos,
+            monthlyPages: pages,
+            updatedAt: touch(),
+          };
+        }
         const { pages } = importPhotosIntoMonthlyProject(
           state.monthlyPages,
           action.photos,
@@ -616,6 +635,19 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
     }
 
     case 'ADD_MONTHLY_PAGE': {
+      if (action.kind === 'grid') {
+        const framedPage = createFramedGridPlainPage(
+          state.orientation,
+          action.template ?? '9:16',
+        );
+        const nextPages = [...state.monthlyPages];
+        const afterIdx = action.afterPageId
+          ? nextPages.findIndex((p) => p.id === action.afterPageId)
+          : -1;
+        if (afterIdx !== -1) nextPages.splice(afterIdx + 1, 0, framedPage);
+        else nextPages.push(framedPage);
+        return { ...state, monthlyPages: nextPages, updatedAt: touch() };
+      }
       const { pages } = addMonthlyPage(
         state.monthlyPages,
         action.kind,

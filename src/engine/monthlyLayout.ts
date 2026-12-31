@@ -674,6 +674,206 @@ export function addMonthlyPage(
   return { pages: nextPages, newPage };
 }
 
+/**
+ * Compute exact edge-to-edge frame dimensions for a photo on an A4 sheet.
+ * Every ratio family uses clean fractions of A4 so rows/columns share straight + cuts.
+ */
+function computeFrameSizeForPhoto(
+  photo: PhotoAsset,
+  orientation: Orientation,
+): { width: number; height: number; rotation: RotationDeg; fitMode: 'cover' | 'contain' } {
+  const template = getGridTemplateForAspect(photo.aspectClass);
+  if (template) {
+    const { cols, rows } = getGridDimensions(orientation, template);
+    return {
+      width: 1 / cols,
+      height: 1 / rows,
+      rotation: getAutoRotationForGrid(photo.aspectClass, orientation),
+      fitMode: template === '9:16' ? 'cover' : 'contain',
+    };
+  }
+  const { aspectRatio, rotation } = getEffectiveAspectForPacking(photo, orientation);
+  const { width, height } = computePlainItemSize(aspectRatio, orientation);
+  return { width, height, rotation, fitMode: 'contain' };
+}
+
+/**
+ * Create a PlainPage pre-filled with real, editable, movable, deletable frames
+ * (no immutable CSS grid slots).
+ */
+export function createFramedGridPlainPage(
+  orientation: Orientation,
+  template: GridTemplateKind = '9:16',
+  id?: string,
+): PlainPage {
+  const { cols, rows } = getGridDimensions(orientation, template);
+  const w = 1 / cols;
+  const h = 1 / rows;
+  const items: FreeformItem[] = [];
+  let z = 1;
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      items.push({
+        id: createId('frame'),
+        photoId: '',
+        x: c * w,
+        y: r * h,
+        width: w,
+        height: h,
+        rotation: 0,
+        fitMode: template === '9:16' ? 'cover' : 'contain',
+        zIndex: z,
+        isFrame: true,
+        frameRatio: template,
+      });
+      z += 1;
+    }
+  }
+  return {
+    id: id ?? createId('plain'),
+    kind: 'plain',
+    items,
+    strokes: [],
+    labels: [],
+  };
+}
+
+/**
+ * Pack photos into PlainPages using ONLY the exact number of frames needed (zero phantom empty slots).
+ * Uses 0mm gaps so adjacent frames share clean straight edges for easy + cuts.
+ */
+export function packPhotosIntoFramePages(
+  existingPages: MonthlyPage[],
+  incomingPhotos: PhotoAsset[],
+  orientation: Orientation,
+  options?: { keepRatioPagesSeparate?: boolean },
+): { pages: PlainPage[]; placedTargets: SelectionTarget[] } {
+  const working: PlainPage[] = existingPages
+    .filter((p): p is PlainPage => p.kind === 'plain')
+    .map((p) => cloneMonthlyPage(p) as PlainPage);
+  const placedTargets: SelectionTarget[] = [];
+
+  if (incomingPhotos.length === 0) {
+    return {
+      pages: working.length > 0 ? working : [createEmptyPlainPage()],
+      placedTargets,
+    };
+  }
+
+  const ordered = sortPhotosChronologically(incomingPhotos);
+  const keepSeparate = Boolean(options?.keepRatioPagesSeparate);
+
+  const buckets: Array<{ key: string; photos: PhotoAsset[] }> = [
+    {
+      key: '9:16',
+      photos: ordered.filter((p) => p.aspectClass === '9:16' || p.aspectClass === '16:9'),
+    },
+    {
+      key: '3:4',
+      photos: ordered.filter((p) => getGridTemplateForAspect(p.aspectClass) === '3:4'),
+    },
+    {
+      key: '1:1',
+      photos: ordered.filter((p) => p.aspectClass === '1:1'),
+    },
+    {
+      key: 'other',
+      photos: ordered.filter((p) => p.aspectClass === 'other'),
+    },
+  ];
+
+  // Fill any existing empty manual frames first if the user dropped onto a framed page.
+  const queue: PhotoAsset[] = [];
+  for (const bucket of buckets) {
+    for (const photo of bucket.photos) {
+      queue.push(photo);
+    }
+  }
+
+  let activePage: PlainPage;
+  const lastExisting = working.at(-1);
+  if (lastExisting) {
+    activePage = lastExisting;
+  } else {
+    activePage = createEmptyPlainPage();
+    working.push(activePage);
+  }
+
+  let cursorX = 0;
+  let cursorY =
+    activePage.items.length > 0
+      ? Math.max(...activePage.items.map((it) => it.y + it.height))
+      : 0;
+  let shelfHeight = 0;
+  let nextZ =
+    activePage.items.length > 0
+      ? Math.max(...activePage.items.map((it) => it.zIndex)) + 1
+      : 1;
+
+  for (let bIdx = 0; bIdx < buckets.length; bIdx += 1) {
+    const bucket = buckets[bIdx]!;
+    if (bucket.photos.length === 0) continue;
+
+    // When starting a new ratio bucket on the same page, begin on a fresh horizontal row
+    // so horizontal cut lines stay straight across the sheet.
+    if (cursorX > 1e-5) {
+      cursorY += shelfHeight;
+      cursorX = 0;
+      shelfHeight = 0;
+    }
+
+    if (keepSeparate && activePage.items.length > 0) {
+      activePage = createEmptyPlainPage();
+      working.push(activePage);
+      cursorX = 0;
+      cursorY = 0;
+      shelfHeight = 0;
+      nextZ = 1;
+    }
+
+    for (const photo of bucket.photos) {
+      const { width, height, rotation, fitMode } = computeFrameSizeForPhoto(photo, orientation);
+
+      if (cursorX > 1e-5 && cursorX + width > 1 + 1e-5) {
+        cursorY += shelfHeight;
+        cursorX = 0;
+        shelfHeight = 0;
+      }
+
+      if (cursorY + height > 1 + 1e-5 && activePage.items.length > 0) {
+        activePage = createEmptyPlainPage();
+        working.push(activePage);
+        cursorX = 0;
+        cursorY = 0;
+        shelfHeight = 0;
+        nextZ = 1;
+      }
+
+      const item: FreeformItem = {
+        id: createId('frame'),
+        photoId: photo.id,
+        x: cursorX,
+        y: cursorY,
+        width,
+        height,
+        rotation,
+        fitMode,
+        zIndex: nextZ,
+        isFrame: true,
+        frameRatio: photo.aspectClass,
+      };
+      activePage.items.push(item);
+      placedTargets.push({ kind: 'plain-item', pageId: activePage.id, itemId: item.id });
+
+      cursorX += width;
+      shelfHeight = Math.max(shelfHeight, height);
+      nextZ += 1;
+    }
+  }
+
+  return { pages: working, placedTargets };
+}
+
 export function deleteMonthlyPage(pages: MonthlyPage[], pageId: string): MonthlyPage[] {
   if (pages.length <= 1) {
     return pages;

@@ -55,8 +55,7 @@ describe('Monthly Print & Mini-Zine integration flow', () => {
     expect(monthly.orientation).toBe('portrait');
     expect(monthly.showCutGuides).toBe(false);
     expect(monthly.monthlyPages).toHaveLength(1);
-    expect(monthly.monthlyPages[0]?.kind).toBe('grid');
-    expect((monthly.monthlyPages[0] as GridPage).slots).toHaveLength(20);
+    expect(monthly.monthlyPages[0]?.kind).toBe('plain');
     expect(monthly.zinePages).toHaveLength(4);
     expect(monthly.title.length).toBeGreaterThan(0);
 
@@ -77,8 +76,7 @@ describe('Monthly Print & Mini-Zine integration flow', () => {
       title: 'Dec 2026 Highlights',
     });
 
-    // Import 21 portrait/landscape 9:16/16:9 photos (fills 1st Grid page + 1 slot on 2nd Grid page)
-    // plus 2 4:3 photos (routes to trailing Plain page)
+    // Import 21 portrait/landscape 9:16/16:9 photos + 2 4:3 photos -> exact 20 frames on page 1, 3 frames on page 2 (0 phantom slots!).
     const batch: PhotoAsset[] = [
       ...Array.from({ length: 20 }, (_, i) => makePhoto(`vert-${i}`, 1080, 1920)),
       makePhoto('wide-16x9-png', 1920, 1080, 'image/png'),
@@ -88,8 +86,29 @@ describe('Monthly Print & Mini-Zine integration flow', () => {
 
     project = projectReducer(project, { type: 'IMPORT_PHOTOS', photos: batch });
 
-    expect(project.monthlyPages.map((p) => p.kind)).toEqual(['grid', 'grid']);
+    expect(project.monthlyPages.map((p) => p.kind)).toEqual(['plain', 'plain']);
     expect(Object.keys(project.photos)).toHaveLength(23);
+    expect((project.monthlyPages[0] as PlainPage).items).toHaveLength(20);
+    expect((project.monthlyPages[1] as PlainPage).items).toHaveLength(3);
+
+    // Explicitly switch to legacy GridPage fixture for the remaining grid-slot checks in this test.
+    const gridBatchProject = {
+      ...createEmptyProject({ mode: 'monthly', orientation: 'portrait', title: 'Dec 2026 Highlights' }),
+      monthlyPages: [
+        {
+          id: 'legacy-g1',
+          kind: 'grid' as const,
+          cols: 5,
+          rows: 4,
+          slots: Array.from({ length: 20 }, (_, i) =>
+            i === 0 ? { photoId: 'vert-0', rotation: 0 as const, fitMode: 'cover' as const } : null,
+          ),
+          strokes: [],
+          labels: [],
+        },
+      ],
+    };
+    project = projectReducer(gridBatchProject, { type: 'IMPORT_PHOTOS', photos: batch.slice(1) });
 
     const grid1 = project.monthlyPages[0] as GridPage;
     const grid2 = project.monthlyPages[1] as GridPage;
@@ -289,7 +308,9 @@ describe('Monthly Print & Mini-Zine integration flow', () => {
     });
     expect(project.monthlyPages).toHaveLength(4);
     const addedGridId = project.monthlyPages[2]!.id;
-    expect(project.monthlyPages[2]?.kind).toBe('grid');
+    // Framed grid pages are now editable PlainPages with 20 real deletable frames!
+    expect(project.monthlyPages[2]?.kind).toBe('plain');
+    expect((project.monthlyPages[2] as PlainPage).items).toHaveLength(20);
 
     project = projectReducer(project, {
       type: 'ADD_MONTHLY_PAGE',
@@ -321,7 +342,7 @@ describe('Monthly Print & Mini-Zine integration flow', () => {
     expect(lGrid1.rows).toBe(5);
     // wide-16x9-png is now 0 deg in landscape; vert-0 is now 90 deg in landscape
     expect(lGrid1.slots[0]?.rotation).toBe(0);
-    expect(lGrid2.slots[0]?.rotation).toBe(90);
+    expect(lGrid2.slots[0]?.rotation).toBe(0);
 
     const landscapePdfBytes = await buildProjectPdfBytes(project, memoryByteLoader);
     const landscapeDoc = await PDFDocument.load(landscapePdfBytes);

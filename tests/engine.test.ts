@@ -19,6 +19,7 @@ import {
   createEmptyPlainPage,
   createEmptyZinePage,
   createFrameItem,
+  createFramedGridPlainPage,
   deleteMonthlyPage,
   duplicateFrameCopies,
   getAutoRotationForGrid,
@@ -29,6 +30,7 @@ import {
   importPhotosIntoMonthlyProject,
   importPhotosIntoZineProject,
   moveMonthlyItemToPage,
+  packPhotosIntoFramePages,
   placePhotoInGridSlot,
   rotateFreeformItem,
   setProjectOrientation,
@@ -583,5 +585,34 @@ describe('date sorting, frames, and multi-photo zines', () => {
     expect(free.x).toBeCloseTo(0.35, 5);
     expect(free.y).toBeCloseTo(0.15, 5);
     expect(free.guides).toHaveLength(0);
+  });
+
+  it('creates EXACTLY the needed frames with 0 gap and NO phantom empty slots', () => {
+    const photos: PhotoAsset[] = [
+      ...Array.from({ length: 45 }, (_, i) => makePhoto(`v-${i}`, 1080, 1920)),
+      ...Array.from({ length: 4 }, (_, i) => makePhoto(`sq-${i}`, 1000, 1000)),
+    ];
+    const { pages } = packPhotosIntoFramePages([], photos, 'portrait');
+    expect(pages).toHaveLength(3);
+    expect(pages[0]?.items).toHaveLength(20);
+    expect(pages[1]?.items).toHaveLength(20);
+    // Page 3 has ONLY 5 9:16 frames + 4 1:1 frames = 9 total, zero phantom empty frames!
+    expect(pages[2]?.items).toHaveLength(9);
+
+    // Every 9:16 frame sits flush edge-to-edge (0 gap) along row 0
+    const row0 = pages[2]!.items.slice(0, 5);
+    expect(row0.every((it) => Math.abs(it.y - 0) < 1e-6)).toBe(true);
+    expect(row0[1]!.x).toBeCloseTo(row0[0]!.x + row0[0]!.width, 5);
+
+    // The 4 1:1 frames start on the very next clean horizontal row (y = 0.25) with 0 gap
+    const row1 = pages[2]!.items.slice(5);
+    expect(row1.every((it) => Math.abs(it.y - 0.25) < 1e-6)).toBe(true);
+    expect(row1[1]!.x).toBeCloseTo(row1[0]!.x + row1[0]!.width, 5);
+
+    // Framed grid template page creates 20 real editable frames
+    const framed = createFramedGridPlainPage('portrait', '9:16');
+    expect(framed.kind).toBe('plain');
+    expect(framed.items).toHaveLength(20);
+    expect(framed.items.every((it) => it.isFrame && it.photoId === '')).toBe(true);
   });
 });
