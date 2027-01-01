@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   ActiveTool,
   DrawStroke,
@@ -34,10 +34,13 @@ export interface AnnotationLayerProps {
   activeTool: ActiveTool;
   toolSettings: ToolSettings;
   selection: SelectionTarget;
+  editingLabelId?: string | null;
+  onEditingLabelDone?: () => void;
   onAddStroke: (pageId: string, stroke: DrawStroke) => void;
   onAddLabel: (pageId: string, label: TextLabel) => void;
   onUpdateLabel: (pageId: string, labelId: string, patch: Partial<TextLabel>) => void;
   onSelectLabel: (pageId: string, labelId: string) => void;
+  onContextMenuLabel?: (event: React.MouseEvent, pageId: string, labelId: string) => void;
 }
 
 interface DraftText {
@@ -67,10 +70,13 @@ export function AnnotationLayer({
   activeTool,
   toolSettings,
   selection,
+  editingLabelId,
+  onEditingLabelDone,
   onAddStroke,
   onAddLabel,
   onUpdateLabel,
   onSelectLabel,
+  onContextMenuLabel,
 }: AnnotationLayerProps) {
   const layerRef = useRef<HTMLDivElement>(null);
   const [activePoints, setActivePoints] = useState<Array<{ x: number; y: number }> | null>(null);
@@ -78,6 +84,18 @@ export function AnnotationLayer({
   const activePointerIdRef = useRef<number | null>(null);
   const [draftText, setDraftText] = useState<DraftText | null>(null);
   const [labelDrag, setLabelDrag] = useState<LabelDragState | null>(null);
+
+  useEffect(() => {
+    if (!editingLabelId) return;
+    const label = labels.find((l) => l.id === editingLabelId);
+    if (!label) return;
+    setDraftText({
+      x: label.x,
+      y: label.y,
+      value: label.text,
+      editingLabelId: label.id,
+    });
+  }, [editingLabelId, labels]);
 
   const pagePt = pageDimensionsPt ?? getPagePt(orientation);
 
@@ -99,6 +117,7 @@ export function AnnotationLayer({
         onUpdateLabel(pageId, draft.editingLabelId, { text: trimmed });
       }
       setDraftText(null);
+      onEditingLabelDone?.();
       return;
     }
 
@@ -352,6 +371,13 @@ export function AnnotationLayer({
               setLabelDrag(null);
             }}
             onPointerCancel={() => setLabelDrag(null)}
+            onContextMenu={(e) => {
+              if (!onContextMenuLabel) return;
+              e.preventDefault();
+              e.stopPropagation();
+              onSelectLabel(pageId, label.id);
+              onContextMenuLabel(e, pageId, label.id);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
@@ -390,6 +416,7 @@ export function AnnotationLayer({
             } else if (e.key === 'Escape') {
               e.preventDefault();
               setDraftText(null);
+              onEditingLabelDone?.();
             }
           }}
         />

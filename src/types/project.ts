@@ -32,20 +32,37 @@ export interface PhotoAsset {
   createdAt: number;
 }
 
+export type ClipShape = 'rect' | 'rounded' | 'pill' | 'circle';
+
+export interface ItemVisualStyle {
+  flipX?: boolean;          // default false
+  flipY?: boolean;          // default false
+  clipShape?: ClipShape;    // default 'rect'
+  cornerRadiusPt?: number;  // used when clipShape === 'rounded' (PDF points, default 12)
+  borderWidthPt?: number;   // 0..12 PDF points inside frame bounds (default 0)
+  borderColor?: string;     // hex color (default '#FFFFFF')
+  opacity?: number;         // 0.1..1 (default 1)
+}
+
+export type AlignKind = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+export type DistributeKind = 'horizontal' | 'vertical';
+export type ZOrderAction = 'front' | 'forward' | 'backward' | 'back';
+export type MatchSizeKind = 'width' | 'height';
+
 export interface PhotoCrop {
   scale: number;             // >= 1 zoom multiplier on top of base cover/contain scale
   offsetX: number;           // pan offset as fraction of frame width (positive = shift photo right)
   offsetY: number;           // pan offset as fraction of frame height (positive = shift photo down)
 }
 
-export interface GridSlotItem {
+export interface GridSlotItem extends ItemVisualStyle {
   photoId: string;
   rotation: RotationDeg;
   fitMode: FitMode;
   crop?: PhotoCrop;
 }
 
-export interface FreeformItem {
+export interface FreeformItem extends ItemVisualStyle {
   id: string;
   photoId: string;           // empty string '' represents an unfilled Frame placeholder
   // Normalized 0..1 coordinates relative to A4 page dimensions (top-left origin)
@@ -59,6 +76,8 @@ export interface FreeformItem {
   isFrame?: boolean;         // true when created as a reusable photo frame placeholder
   frameRatio?: AspectClass;  // ratio label shown on empty frames (e.g. '9:16', '3:4')
   crop?: PhotoCrop;
+  locked?: boolean;          // default false; blocks drag, resize, align, nudge
+  aspectLocked?: boolean;    // default true; false allows free non-proportional corner resize
 }
 
 export interface DrawStroke {

@@ -179,6 +179,10 @@ export async function buildZinePdfBytes(
             ? panelRect.y + row * cellH
             : panelRect.y + (rows - 1 - row) * cellH;
         const totalRotation = ((slot.rotation + panel.rotation) % 360) as RotationDeg;
+        const slotCrop =
+          slot.crop && panel.rotation === 180
+            ? { ...slot.crop, offsetX: -slot.crop.offsetX, offsetY: -slot.crop.offsetY }
+            : slot.crop;
         await drawClippedPhoto(
           pdfPage,
           ctx,
@@ -186,6 +190,8 @@ export async function buildZinePdfBytes(
           { x: subX, y: subY, width: cellW, height: cellH },
           totalRotation,
           slot.fitMode,
+          slotCrop,
+          slot,
         );
       }
 

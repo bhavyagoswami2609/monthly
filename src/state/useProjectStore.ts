@@ -4,25 +4,38 @@ import {
   addMonthlyPage,
   addPhotosToPlainPage,
   addZineSignature,
+  alignPlainItems,
   createEmptyPlainPage,
   createEmptyZinePage,
   createFrameItem,
   createFramedGridPlainPage,
   deleteMonthlyPage,
+  distributePlainItems,
   duplicateFrameCopies,
+  duplicateFreeformItems,
+  duplicateMonthlyPage,
   getDefaultZineItemForPhoto,
   getZinePageItems,
   importPhotosIntoMonthlyProject,
   importPhotosIntoZineProject,
+  matchPlainItemsSize,
   moveMonthlyItemToPage,
+  nudgePlainItems,
   packPhotosIntoFramePages,
   placePhotoInGridSlot,
+  reorderItemZIndex,
+  reorderMonthlyPage,
   repackZinePages,
   rotateFreeformItem,
+  setLayerOrder,
   setProjectOrientation,
+  spacePlainItemsEvenly,
+  swapAnyItems,
   swapGridSlots,
   swapZinePages,
+  swapZineSubSlots,
   type GridSlotAddress,
+  type MonthlySwapEndpoint,
 } from '../engine';
 import { exportProject } from '../export/pdfExporter';
 import {
@@ -36,11 +49,19 @@ import {
 } from '../storage/db';
 import { decodeImageFile } from '../storage/media';
 import type {
+  AlignKind,
   AppMode,
   AspectClass,
+  ClipShape,
+  DistributeKind,
   DrawStroke,
   ExportFormat,
+  FitMode,
+  FreeformItem,
+  GridSlotItem,
   GridTemplateKind,
+  ItemVisualStyle,
+  MatchSizeKind,
   MonthlyPage,
   Orientation,
   PhotoAsset,
@@ -52,9 +73,18 @@ import type {
   ToolSettings,
   ZinePage,
   ZinePhotosPerPage,
+  ZOrderAction,
 } from '../types/project';
 
 let projectIdCounter = 0;
+
+function createStoreId(prefix: string): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+  }
+  projectIdCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${projectIdCounter}`;
+}
 
 function createProjectId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -146,6 +176,13 @@ export type ProjectAction =
       dropOffset?: { dx: number; dy: number };
     }
   | { type: 'SWAP_GRID_SLOTS'; source: GridSlotAddress; target: GridSlotAddress }
+  | { type: 'SWAP_ITEMS'; source: MonthlySwapEndpoint; target: MonthlySwapEndpoint }
+  | {
+      type: 'SWAP_ZINE_SUB_SLOTS';
+      pageId: string;
+      subSlotA: number;
+      subSlotB: number;
+    }
   | {
       type: 'MOVE_ITEM_TO_PAGE';
       source: Exclude<SelectionTarget, null | { kind: 'zine-page' }>;
@@ -203,7 +240,62 @@ export type ProjectAction =
   | { type: 'UNDO_STROKE'; pageId: string }
   | { type: 'CLEAR_STROKES'; pageId: string }
   | { type: 'ADD_LABEL'; pageId: string; label: TextLabel }
-  | { type: 'UPDATE_LABEL'; pageId: string; labelId: string; patch: Partial<TextLabel> };
+  | { type: 'UPDATE_LABEL'; pageId: string; labelId: string; patch: Partial<TextLabel> }
+  | { type: 'ALIGN_ITEMS'; pageId: string; itemIds: string[]; align: AlignKind }
+  | { type: 'DISTRIBUTE_ITEMS'; pageId: string; itemIds: string[]; axis: DistributeKind }
+  | {
+      type: 'SPACE_ITEMS_EVENLY';
+      pageId: string;
+      itemIds: string[];
+      axis: DistributeKind;
+      gapNormalized: number;
+    }
+  | {
+      type: 'MATCH_ITEMS_SIZE';
+      pageId: string;
+      itemIds: string[];
+      primaryId: string | null;
+      kind: MatchSizeKind;
+    }
+  | { type: 'REORDER_Z_INDEX'; pageId: string; itemIds: string[]; action: ZOrderAction }
+  | { type: 'SET_LAYER_ORDER'; pageId: string; orderedItemIds: string[] }
+  | { type: 'NUDGE_ITEMS'; pageId: string; itemIds: string[]; dx: number; dy: number }
+  | { type: 'NUDGE_LABEL'; pageId: string; labelId: string; dx: number; dy: number }
+  | { type: 'DUPLICATE_ITEMS'; pageId: string; itemIds: string[] }
+  | { type: 'DUPLICATE_LABEL'; pageId: string; labelId: string }
+  | {
+      type: 'FLIP_ITEMS';
+      targets: Array<Exclude<SelectionTarget, null | { kind: 'label' }>>;
+      axis: 'x' | 'y';
+    }
+  | {
+      type: 'UPDATE_ITEMS_STYLE';
+      targets: Array<Exclude<SelectionTarget, null | { kind: 'label' }>>;
+      patch: Partial<ItemVisualStyle & { locked: boolean; aspectLocked: boolean }>;
+    }
+  | {
+      type: 'ROTATE_ITEMS_BATCH';
+      targets: Array<Exclude<SelectionTarget, null>>;
+      deltaDeg?: 90 | -90 | 180;
+    }
+  | {
+      type: 'TOGGLE_FIT_ITEMS_BATCH';
+      targets: Array<Exclude<SelectionTarget, null | { kind: 'label' }>>;
+    }
+  | {
+      type: 'REPLACE_PHOTO_ON_TARGET';
+      target: Exclude<SelectionTarget, null | { kind: 'label' }>;
+      photo: PhotoAsset;
+    }
+  | {
+      type: 'COMMIT_CROP_WITH_BOUNDS';
+      target: { kind: 'plain-item'; pageId: string; itemId: string };
+      bounds: { x: number; y: number; width: number; height: number };
+      crop: PhotoCrop | undefined;
+      fitMode?: FitMode;
+    }
+  | { type: 'DUPLICATE_MONTHLY_PAGE'; pageId: string }
+  | { type: 'REORDER_MONTHLY_PAGE'; fromIndex: number; toIndex: number };
 
 function registerPhotos(
   existing: Record<string, PhotoAsset>,
@@ -271,6 +363,91 @@ function pruneUnreferencedPhotos(
 
 function rotateDeg(current: RotationDeg, delta: 90 | -90 | 180): RotationDeg {
   return ((((current + delta) % 360) + 360) % 360) as RotationDeg;
+}
+
+function normalizeCropValue(crop: PhotoCrop | undefined): PhotoCrop | undefined {
+  if (!crop) return undefined;
+  if (
+    Math.abs(crop.scale - 1) <= 0.001 &&
+    Math.abs(crop.offsetX) <= 0.001 &&
+    Math.abs(crop.offsetY) <= 0.001
+  ) {
+    return undefined;
+  }
+  return crop;
+}
+
+function getMonthlyFreeformList(page: MonthlyPage): FreeformItem[] {
+  return page.kind === 'plain' ? page.items : (page.extraItems ?? []);
+}
+
+function setMonthlyFreeformList(page: MonthlyPage, nextItems: FreeformItem[]): MonthlyPage {
+  return page.kind === 'plain'
+    ? { ...page, items: nextItems }
+    : { ...page, extraItems: nextItems };
+}
+
+function applyFreeformPageTransform(
+  monthlyPages: MonthlyPage[],
+  pageId: string,
+  updater: (items: FreeformItem[]) => FreeformItem[],
+): { monthlyPages: MonthlyPage[]; changed: boolean } {
+  let changed = false;
+  const nextPages = monthlyPages.map((page) => {
+    if (page.id !== pageId) return page;
+    const currentItems = getMonthlyFreeformList(page);
+    const nextItems = updater(currentItems);
+    if (nextItems === currentItems) return page;
+    changed = true;
+    return setMonthlyFreeformList(page, nextItems);
+  });
+  return { monthlyPages: changed ? nextPages : monthlyPages, changed };
+}
+
+function updateZineSlot(
+  page: ZinePage,
+  subSlotIndex: number | undefined,
+  updater: (slot: GridSlotItem) => GridSlotItem,
+): { page: ZinePage; changed: boolean } {
+  if (typeof subSlotIndex === 'number') {
+    if (page.items && page.items.length > subSlotIndex) {
+      const existing = page.items[subSlotIndex];
+      if (!existing) return { page, changed: false };
+      const updated = updater(existing);
+      const nextItems = [...page.items];
+      nextItems[subSlotIndex] = updated;
+      return {
+        page: {
+          ...page,
+          item: subSlotIndex === 0 ? updated : page.item,
+          items: nextItems,
+        },
+        changed: true,
+      };
+    }
+    if (subSlotIndex === 0 && page.item) {
+      return { page: { ...page, item: updater(page.item) }, changed: true };
+    }
+    return { page, changed: false };
+  }
+
+  if (page.item) {
+    const updated = updater(page.item);
+    const nextItems = page.items
+      ? page.items.map((slot, idx) => (idx === 0 && slot ? updated : slot))
+      : undefined;
+    return {
+      page: { ...page, item: updated, ...(nextItems ? { items: nextItems } : {}) },
+      changed: true,
+    };
+  }
+  if (page.items && page.items[0]) {
+    const updated = updater(page.items[0]);
+    const nextItems = [...page.items];
+    nextItems[0] = updated;
+    return { page: { ...page, item: updated, items: nextItems }, changed: true };
+  }
+  return { page, changed: false };
 }
 
 function updatePageAnnotations(
@@ -473,67 +650,80 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
 
     case 'FILL_FRAME_WITH_PHOTO': {
       const photos = registerPhotos(state.photos, [action.photo]);
-      let changed = false;
-      const monthlyPages = state.monthlyPages.map((page) => {
-        if (page.id !== action.pageId || page.kind !== 'plain') return page;
-        const items = page.items.map((item) => {
-          if (item.id !== action.itemId) return item;
-          changed = true;
-          return {
-            ...item,
-            photoId: action.photo.id,
-            fitMode: item.isFrame ? ('contain' as const) : item.fitMode,
-          };
-        });
-        return changed ? { ...page, items } : page;
-      });
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => {
+          let hit = false;
+          const next = items.map((item) => {
+            if (item.id !== action.itemId || item.locked) return item;
+            hit = true;
+            return {
+              ...item,
+              photoId: action.photo.id,
+              crop: undefined,
+              fitMode: item.isFrame ? ('contain' as const) : item.fitMode,
+            };
+          });
+          return hit ? next : items;
+        },
+      );
       if (!changed) return state;
       const pruned = pruneUnreferencedPhotos(photos, monthlyPages, state.zinePages);
       return { ...state, photos: pruned, monthlyPages, updatedAt: touch() };
     }
 
     case 'DETACH_PHOTO_FROM_FRAME': {
-      let changed = false;
-      const monthlyPages = state.monthlyPages.map((page) => {
-        if (page.id !== action.pageId || page.kind !== 'plain') return page;
-        const source = page.items.find((it) => it.id === action.itemId);
-        if (!source || !source.photoId) return page;
-        changed = true;
-        const nextZ =
-          page.items.length > 0 ? Math.max(...page.items.map((it) => it.zIndex)) + 1 : 1;
-        const asset = state.photos[source.photoId];
-        const aspect = asset?.aspectRatio && asset.aspectRatio > 0 ? asset.aspectRatio : 1;
-        const pagePt = state.orientation === 'portrait' ? { width: 595.28, height: 841.89 } : { width: 841.89, height: 595.28 };
-        // Compute loose photo size from the original natural aspect ratio (never distorted).
-        const targetArea = (595.28 / 5) * (841.89 / 4);
-        let physW = Math.sqrt(targetArea * aspect);
-        let physH = physW / aspect;
-        const scale = Math.min(1, (pagePt.width * 0.46) / physW, (pagePt.height * 0.27) / physH);
-        physW *= scale;
-        physH *= scale;
-        const width = physW / pagePt.width;
-        const height = physH / pagePt.height;
-        const dx = action.dropOffset?.dx ?? 0.05;
-        const dy = action.dropOffset?.dy ?? 0.05;
-        const detachedX = Math.max(0, Math.min(1 - width, source.x + source.width / 2 - width / 2 + dx));
-        const detachedY = Math.max(0, Math.min(1 - height, source.y + source.height / 2 - height / 2 + dy));
-        const detachedPhoto = {
-          id: `item-detached-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-          photoId: source.photoId,
-          x: detachedX,
-          y: detachedY,
-          width,
-          height,
-          rotation: 0 as RotationDeg,
-          fitMode: 'contain' as const,
-          zIndex: nextZ,
-          crop: undefined,
-        };
-        const nextItems = page.items.map((it) =>
-          it.id === action.itemId ? { ...it, photoId: '', crop: undefined, isFrame: true } : it,
-        );
-        return { ...page, items: [...nextItems, detachedPhoto] };
-      });
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => {
+          const source = items.find((it) => it.id === action.itemId);
+          if (!source || !source.photoId || source.locked) return items;
+          const nextZ = items.length > 0 ? Math.max(...items.map((it) => it.zIndex)) + 1 : 1;
+          const asset = state.photos[source.photoId];
+          const aspect = asset?.aspectRatio && asset.aspectRatio > 0 ? asset.aspectRatio : 1;
+          const pagePt =
+            state.orientation === 'portrait'
+              ? { width: 595.28, height: 841.89 }
+              : { width: 841.89, height: 595.28 };
+          // Compute loose photo size from the original natural aspect ratio (never distorted).
+          const targetArea = (595.28 / 5) * (841.89 / 4);
+          let physW = Math.sqrt(targetArea * aspect);
+          let physH = physW / aspect;
+          const scale = Math.min(1, (pagePt.width * 0.46) / physW, (pagePt.height * 0.27) / physH);
+          physW *= scale;
+          physH *= scale;
+          const width = physW / pagePt.width;
+          const height = physH / pagePt.height;
+          const dx = action.dropOffset?.dx ?? 0.05;
+          const dy = action.dropOffset?.dy ?? 0.05;
+          const detachedX = Math.max(
+            0,
+            Math.min(1 - width, source.x + source.width / 2 - width / 2 + dx),
+          );
+          const detachedY = Math.max(
+            0,
+            Math.min(1 - height, source.y + source.height / 2 - height / 2 + dy),
+          );
+          const detachedPhoto: FreeformItem = {
+            id: createStoreId('item-detached'),
+            photoId: source.photoId,
+            x: detachedX,
+            y: detachedY,
+            width,
+            height,
+            rotation: 0 as RotationDeg,
+            fitMode: 'contain' as const,
+            zIndex: nextZ,
+            crop: undefined,
+          };
+          const nextItems = items.map((it) =>
+            it.id === action.itemId ? { ...it, photoId: '', crop: undefined, isFrame: true } : it,
+          );
+          return [...nextItems, detachedPhoto];
+        },
+      );
       return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
     }
 
@@ -564,8 +754,8 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
         const dy = action.dropOffset?.dy ?? 0.04;
         const extras = page.extraItems ?? [];
         const nextZ = extras.length > 0 ? Math.max(...extras.map((it) => it.zIndex)) + 1 : 1;
-        const detachedPhoto = {
-          id: `item-detached-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        const detachedPhoto: FreeformItem = {
+          id: createStoreId('item-detached'),
           photoId: slot.photoId,
           x: Math.max(0, Math.min(1 - width, slotX + slotW / 2 - width / 2 + dx)),
           y: Math.max(0, Math.min(1 - height, slotY + slotH / 2 - height / 2 + dy)),
@@ -575,6 +765,13 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
           fitMode: 'contain' as const,
           zIndex: nextZ,
           crop: undefined,
+          flipX: slot.flipX,
+          flipY: slot.flipY,
+          clipShape: slot.clipShape,
+          cornerRadiusPt: slot.cornerRadiusPt,
+          borderWidthPt: slot.borderWidthPt,
+          borderColor: slot.borderColor,
+          opacity: slot.opacity,
         };
         const nextSlots = [...page.slots];
         nextSlots[action.slotIndex] = null;
@@ -609,6 +806,25 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       );
       if (monthlyPages === state.monthlyPages) return state;
       return { ...state, monthlyPages, updatedAt: touch() };
+    }
+
+    case 'SWAP_ITEMS': {
+      const monthlyPages = swapAnyItems(state.monthlyPages, action.source, action.target);
+      if (monthlyPages === state.monthlyPages) return state;
+      return { ...state, monthlyPages, updatedAt: touch() };
+    }
+
+    case 'SWAP_ZINE_SUB_SLOTS': {
+      const perPage = state.zinePhotosPerPage ?? 1;
+      const zinePages = swapZineSubSlots(
+        state.zinePages,
+        action.pageId,
+        action.subSlotA,
+        action.subSlotB,
+        perPage,
+      );
+      if (zinePages === state.zinePages) return state;
+      return { ...state, zinePages, updatedAt: touch() };
     }
 
     case 'MOVE_ITEM_TO_PAGE': {
@@ -675,93 +891,75 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
     }
 
     case 'MOVE_PLAIN_ITEM': {
-      let changed = false;
-      const monthlyPages = state.monthlyPages.map((page) => {
-        if (page.id !== action.pageId) return page;
-        if (page.kind === 'plain') {
-          const items = page.items.map((item) => {
-            if (item.id !== action.itemId) return item;
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => {
+          let hit = false;
+          const next = items.map((item) => {
+            if (item.id !== action.itemId || item.locked) return item;
             const x = Math.max(0, Math.min(1 - item.width, action.x));
             const y = Math.max(0, Math.min(1 - item.height, action.y));
             if (x === item.x && y === item.y) return item;
-            changed = true;
+            hit = true;
             return { ...item, x, y };
           });
-          return changed ? { ...page, items } : page;
-        }
-        if (page.extraItems && page.extraItems.length > 0) {
-          const extraItems = page.extraItems.map((item) => {
-            if (item.id !== action.itemId) return item;
-            const x = Math.max(0, Math.min(1 - item.width, action.x));
-            const y = Math.max(0, Math.min(1 - item.height, action.y));
-            if (x === item.x && y === item.y) return item;
-            changed = true;
-            return { ...item, x, y };
-          });
-          return changed ? { ...page, extraItems } : page;
-        }
-        return page;
-      });
+          return hit ? next : items;
+        },
+      );
       return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
     }
 
     case 'RESIZE_PLAIN_ITEM': {
-      let changed = false;
-      const monthlyPages = state.monthlyPages.map((page) => {
-        if (page.id !== action.pageId) return page;
-        const applyResize = (items: typeof page extends { items: infer T } ? T : never) =>
-          (items as Array<{ id: string; x: number; y: number; width: number; height: number }>).map(
-            (item) => {
-              if (item.id !== action.itemId) return item;
-              const width = Math.max(0.02, Math.min(1, action.bounds.width));
-              const height = Math.max(0.02, Math.min(1, action.bounds.height));
-              const x = Math.max(0, Math.min(1 - width, action.bounds.x));
-              const y = Math.max(0, Math.min(1 - height, action.bounds.y));
-              changed = true;
-              return {
-                ...item,
-                x,
-                y,
-                width,
-                height,
-                ...(action.fitMode ? { fitMode: action.fitMode } : {}),
-                ...(action.crop !== undefined ? { crop: action.crop } : {}),
-              };
-            },
-          );
-        if (page.kind === 'plain') {
-          const items = applyResize(page.items as never) as typeof page.items;
-          return changed ? { ...page, items } : page;
-        }
-        if (page.extraItems && page.extraItems.length > 0) {
-          const extraItems = applyResize(page.extraItems as never) as NonNullable<
-            typeof page.extraItems
-          >;
-          return changed ? { ...page, extraItems } : page;
-        }
-        return page;
-      });
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => {
+          let hit = false;
+          const next = items.map((item) => {
+            if (item.id !== action.itemId || item.locked) return item;
+            const width = Math.max(0.02, Math.min(1, action.bounds.width));
+            const height = Math.max(0.02, Math.min(1, action.bounds.height));
+            const x = Math.max(0, Math.min(1 - width, action.bounds.x));
+            const y = Math.max(0, Math.min(1 - height, action.bounds.y));
+            hit = true;
+            return {
+              ...item,
+              x,
+              y,
+              width,
+              height,
+              ...(action.fitMode ? { fitMode: action.fitMode } : {}),
+              ...(action.crop !== undefined ? { crop: action.crop } : {}),
+            };
+          });
+          return hit ? next : items;
+        },
+      );
       return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
     }
 
     case 'UPDATE_PLAIN_ITEMS_BATCH': {
       if (action.updates.length === 0) return state;
       const updateMap = new Map(action.updates.map((u) => [u.itemId, u]));
-      let changed = false;
-      const monthlyPages = state.monthlyPages.map((page) => {
-        if (page.id !== action.pageId || page.kind !== 'plain') return page;
-        const items = page.items.map((item) => {
-          const patch = updateMap.get(item.id);
-          if (!patch) return item;
-          const width = Math.max(0.02, Math.min(1, patch.width ?? item.width));
-          const height = Math.max(0.02, Math.min(1, patch.height ?? item.height));
-          const x = Math.max(0, Math.min(1 - width, patch.x));
-          const y = Math.max(0, Math.min(1 - height, patch.y));
-          changed = true;
-          return { ...item, x, y, width, height };
-        });
-        return changed ? { ...page, items } : page;
-      });
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => {
+          let hit = false;
+          const next = items.map((item) => {
+            const patch = updateMap.get(item.id);
+            if (!patch || item.locked) return item;
+            const width = Math.max(0.02, Math.min(1, patch.width ?? item.width));
+            const height = Math.max(0.02, Math.min(1, patch.height ?? item.height));
+            const x = Math.max(0, Math.min(1 - width, patch.x));
+            const y = Math.max(0, Math.min(1 - height, patch.y));
+            hit = true;
+            return { ...item, x, y, width, height };
+          });
+          return hit ? next : items;
+        },
+      );
       return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
     }
 
@@ -775,14 +973,21 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
         const idx = extras.findIndex((it) => it.id === action.itemId);
         if (idx === -1) return page;
         const moving = extras[idx]!;
-        if (!moving.photoId) return page;
+        if (!moving.photoId || moving.locked) return page;
         changed = true;
         const nextSlots = [...page.slots];
         nextSlots[action.slotIndex] = {
           photoId: moving.photoId,
           rotation: moving.rotation,
           fitMode: moving.fitMode,
-          crop: moving.crop,
+          crop: moving.crop ? { ...moving.crop } : undefined,
+          flipX: moving.flipX,
+          flipY: moving.flipY,
+          clipShape: moving.clipShape,
+          cornerRadiusPt: moving.cornerRadiusPt,
+          borderWidthPt: moving.borderWidthPt,
+          borderColor: moving.borderColor,
+          opacity: moving.opacity,
         };
         const nextExtras = extras.filter((it) => it.id !== action.itemId);
         return { ...page, slots: nextSlots, extraItems: nextExtras };
@@ -792,13 +997,7 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
 
     case 'SET_ITEM_CROP': {
       const target = action.target;
-      const normalizedCrop =
-        action.crop &&
-        (Math.abs(action.crop.scale - 1) > 0.001 ||
-          Math.abs(action.crop.offsetX) > 0.001 ||
-          Math.abs(action.crop.offsetY) > 0.001)
-          ? action.crop
-          : undefined;
+      const normalizedCrop = normalizeCropValue(action.crop);
 
       if (target.kind === 'grid-slot') {
         let changed = false;
@@ -815,28 +1014,34 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       }
 
       if (target.kind === 'plain-item') {
-        let changed = false;
-        const monthlyPages = state.monthlyPages.map((page) => {
-          if (page.id !== target.pageId) return page;
-          if (page.kind === 'plain') {
-            const items = page.items.map((item) => {
+        const { monthlyPages, changed } = applyFreeformPageTransform(
+          state.monthlyPages,
+          target.pageId,
+          (items) => {
+            let hit = false;
+            const next = items.map((item) => {
               if (item.id !== target.itemId) return item;
-              changed = true;
+              hit = true;
               return { ...item, crop: normalizedCrop };
             });
-            return changed ? { ...page, items } : page;
-          }
-          if (page.extraItems && page.extraItems.length > 0) {
-            const extraItems = page.extraItems.map((item) => {
-              if (item.id !== target.itemId) return item;
-              changed = true;
-              return { ...item, crop: normalizedCrop };
-            });
-            return changed ? { ...page, extraItems } : page;
-          }
-          return page;
-        });
+            return hit ? next : items;
+          },
+        );
         return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+      }
+
+      if (target.kind === 'zine-page') {
+        let changed = false;
+        const zinePages = state.zinePages.map((page) => {
+          if (page.id !== target.pageId) return page;
+          const res = updateZineSlot(page, target.subSlotIndex, (slot) => ({
+            ...slot,
+            crop: normalizedCrop,
+          }));
+          if (res.changed) changed = true;
+          return res.page;
+        });
+        return changed ? { ...state, zinePages, updatedAt: touch() } : state;
       }
 
       return state;
@@ -864,31 +1069,32 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       }
 
       if (target.kind === 'plain-item') {
-        let changed = false;
-        const monthlyPages = state.monthlyPages.map((page) => {
-          if (page.id !== target.pageId || page.kind !== 'plain') return page;
-          const items = page.items.map((item) => {
-            if (item.id !== target.itemId) return item;
-            changed = true;
-            return rotateFreeformItem(item, delta, state.orientation);
-          });
-          return changed ? { ...page, items } : page;
-        });
+        const { monthlyPages, changed } = applyFreeformPageTransform(
+          state.monthlyPages,
+          target.pageId,
+          (items) => {
+            let hit = false;
+            const next = items.map((item) => {
+              if (item.id !== target.itemId || item.locked) return item;
+              hit = true;
+              return rotateFreeformItem(item, delta, state.orientation);
+            });
+            return hit ? next : items;
+          },
+        );
         return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
       }
 
       if (target.kind === 'zine-page') {
         let changed = false;
         const zinePages = state.zinePages.map((page) => {
-          if (page.id !== target.pageId || !page.item) return page;
-          changed = true;
-          return {
-            ...page,
-            item: {
-              ...page.item,
-              rotation: rotateDeg(page.item.rotation, delta),
-            },
-          };
+          if (page.id !== target.pageId) return page;
+          const res = updateZineSlot(page, target.subSlotIndex, (slot) => ({
+            ...slot,
+            rotation: rotateDeg(slot.rotation, delta),
+          }));
+          if (res.changed) changed = true;
+          return res.page;
         });
         return changed ? { ...state, zinePages, updatedAt: touch() } : state;
       }
@@ -935,34 +1141,35 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       }
 
       if (target.kind === 'plain-item') {
-        let changed = false;
-        const monthlyPages = state.monthlyPages.map((page) => {
-          if (page.id !== target.pageId || page.kind !== 'plain') return page;
-          const items = page.items.map((item) => {
-            if (item.id !== target.itemId) return item;
-            changed = true;
-            return {
-              ...item,
-              fitMode: item.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
-            };
-          });
-          return changed ? { ...page, items } : page;
-        });
+        const { monthlyPages, changed } = applyFreeformPageTransform(
+          state.monthlyPages,
+          target.pageId,
+          (items) => {
+            let hit = false;
+            const next = items.map((item) => {
+              if (item.id !== target.itemId) return item;
+              hit = true;
+              return {
+                ...item,
+                fitMode: item.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
+              };
+            });
+            return hit ? next : items;
+          },
+        );
         return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
       }
 
       if (target.kind === 'zine-page') {
         let changed = false;
         const zinePages = state.zinePages.map((page) => {
-          if (page.id !== target.pageId || !page.item) return page;
-          changed = true;
-          return {
-            ...page,
-            item: {
-              ...page.item,
-              fitMode: page.item.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
-            },
-          };
+          if (page.id !== target.pageId) return page;
+          const res = updateZineSlot(page, target.subSlotIndex, (slot) => ({
+            ...slot,
+            fitMode: slot.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
+          }));
+          if (res.changed) changed = true;
+          return res.page;
         });
         return changed ? { ...state, zinePages, updatedAt: touch() } : state;
       }
@@ -993,23 +1200,15 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       }
 
       if (target.kind === 'plain-item') {
-        let changed = false;
-        const monthlyPages = state.monthlyPages.map((page) => {
-          if (page.id !== target.pageId) return page;
-          if (page.kind === 'plain') {
-            const nextItems = page.items.filter((item) => item.id !== target.itemId);
-            if (nextItems.length === page.items.length) return page;
-            changed = true;
-            return { ...page, items: nextItems };
-          }
-          if (page.extraItems && page.extraItems.length > 0) {
-            const nextExtras = page.extraItems.filter((item) => item.id !== target.itemId);
-            if (nextExtras.length === page.extraItems.length) return page;
-            changed = true;
-            return { ...page, extraItems: nextExtras };
-          }
-          return page;
-        });
+        const { monthlyPages, changed } = applyFreeformPageTransform(
+          state.monthlyPages,
+          target.pageId,
+          (items) => {
+            const existing = items.find((item) => item.id === target.itemId);
+            if (!existing || existing.locked) return items;
+            return items.filter((item) => item.id !== target.itemId);
+          },
+        );
         if (!changed) return state;
         const photos = pruneUnreferencedPhotos(
           state.photos,
@@ -1155,6 +1354,672 @@ export function projectReducer(state: Project, action: ProjectAction): Project {
       };
     }
 
+    case 'ALIGN_ITEMS': {
+      if (action.itemIds.length === 0) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => alignPlainItems(items, selected, action.align),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'DISTRIBUTE_ITEMS': {
+      if (action.itemIds.length < 3) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => distributePlainItems(items, selected, action.axis),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'SPACE_ITEMS_EVENLY': {
+      if (action.itemIds.length < 2) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => spacePlainItemsEvenly(items, selected, action.axis, action.gapNormalized),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'MATCH_ITEMS_SIZE': {
+      if (action.itemIds.length < 2) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) =>
+          matchPlainItemsSize(items, selected, action.primaryId, action.kind, state.orientation),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'REORDER_Z_INDEX': {
+      if (action.itemIds.length === 0) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => reorderItemZIndex(items, selected, action.action),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'SET_LAYER_ORDER': {
+      if (action.orderedItemIds.length === 0) return state;
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => setLayerOrder(items, action.orderedItemIds),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'NUDGE_ITEMS': {
+      if (action.itemIds.length === 0 || (action.dx === 0 && action.dy === 0)) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => nudgePlainItems(items, selected, action.dx, action.dy),
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'NUDGE_LABEL': {
+      if (action.dx === 0 && action.dy === 0) return state;
+      let changed = false;
+      const res = updatePageAnnotations(state, action.pageId, (page) => ({
+        ...page,
+        labels: page.labels.map((label) => {
+          if (label.id !== action.labelId) return label;
+          const x = Math.max(0, Math.min(1, label.x + action.dx));
+          const y = Math.max(0, Math.min(1, label.y + action.dy));
+          if (x === label.x && y === label.y) return label;
+          changed = true;
+          return { ...label, x, y };
+        }),
+      }));
+      if (!changed) return state;
+      return {
+        ...state,
+        monthlyPages: res.monthlyPages,
+        zinePages: res.zinePages,
+        updatedAt: touch(),
+      };
+    }
+
+    case 'DUPLICATE_ITEMS': {
+      if (action.itemIds.length === 0) return state;
+      const selected = new Set(action.itemIds);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        action.pageId,
+        (items) => duplicateFreeformItems(items, selected).items,
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'DUPLICATE_LABEL': {
+      let duplicated = false;
+      const res = updatePageAnnotations(state, action.pageId, (page) => {
+        const source = page.labels.find((l) => l.id === action.labelId);
+        if (!source) return page;
+        duplicated = true;
+        const clone: TextLabel = {
+          ...source,
+          id: createStoreId('label'),
+          x: Math.max(0, Math.min(0.95, source.x + 0.025)),
+          y: Math.max(0, Math.min(0.95, source.y + 0.025)),
+        };
+        return { ...page, labels: [...page.labels, clone] };
+      });
+      if (!duplicated) return state;
+      return {
+        ...state,
+        monthlyPages: res.monthlyPages,
+        zinePages: res.zinePages,
+        updatedAt: touch(),
+      };
+    }
+
+    case 'FLIP_ITEMS': {
+      if (action.targets.length === 0) return state;
+      let monthlyPages = state.monthlyPages;
+      let zinePages = state.zinePages;
+      let changed = false;
+
+      const flipSlot = (slot: GridSlotItem): GridSlotItem =>
+        action.axis === 'x' ? { ...slot, flipX: !slot.flipX } : { ...slot, flipY: !slot.flipY };
+
+      const plainIdsByPage = new Map<string, Set<string>>();
+      const gridSlotsByPage = new Map<string, Set<number>>();
+      const zineTargets = new Map<string, Array<number | undefined>>();
+
+      for (const t of action.targets) {
+        if (t.kind === 'plain-item') {
+          let set = plainIdsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            plainIdsByPage.set(t.pageId, set);
+          }
+          set.add(t.itemId);
+        } else if (t.kind === 'grid-slot') {
+          let set = gridSlotsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            gridSlotsByPage.set(t.pageId, set);
+          }
+          set.add(t.slotIndex);
+        } else if (t.kind === 'zine-page') {
+          let list = zineTargets.get(t.pageId);
+          if (!list) {
+            list = [];
+            zineTargets.set(t.pageId, list);
+          }
+          list.push(t.subSlotIndex);
+        }
+      }
+
+      if (plainIdsByPage.size > 0 || gridSlotsByPage.size > 0) {
+        monthlyPages = monthlyPages.map((page) => {
+          let nextPage = page;
+          const plainIds = plainIdsByPage.get(page.id);
+          if (plainIds && plainIds.size > 0) {
+            const currentItems = getMonthlyFreeformList(nextPage);
+            let pageHit = false;
+            const updatedItems = currentItems.map((item) => {
+              if (!plainIds.has(item.id) || item.locked) return item;
+              pageHit = true;
+              return action.axis === 'x'
+                ? { ...item, flipX: !item.flipX }
+                : { ...item, flipY: !item.flipY };
+            });
+            if (pageHit) {
+              changed = true;
+              nextPage = setMonthlyFreeformList(nextPage, updatedItems);
+            }
+          }
+          const slotIndices = gridSlotsByPage.get(page.id);
+          if (slotIndices && slotIndices.size > 0 && nextPage.kind === 'grid') {
+            let slotHit = false;
+            const nextSlots = nextPage.slots.map((slot, idx) => {
+              if (!slot || !slotIndices.has(idx)) return slot;
+              slotHit = true;
+              return flipSlot(slot);
+            });
+            if (slotHit) {
+              changed = true;
+              nextPage = { ...nextPage, slots: nextSlots };
+            }
+          }
+          return nextPage;
+        });
+      }
+
+      if (zineTargets.size > 0) {
+        zinePages = zinePages.map((page) => {
+          const subIndices = zineTargets.get(page.id);
+          if (!subIndices) return page;
+          let working = page;
+          for (const subIdx of subIndices) {
+            const res = updateZineSlot(working, subIdx, flipSlot);
+            if (res.changed) {
+              changed = true;
+              working = res.page;
+            }
+          }
+          return working;
+        });
+      }
+
+      return changed ? { ...state, monthlyPages, zinePages, updatedAt: touch() } : state;
+    }
+
+    case 'UPDATE_ITEMS_STYLE': {
+      if (action.targets.length === 0) return state;
+      const { locked, aspectLocked, ...rawStylePatch } = action.patch;
+      const stylePatch: Partial<ItemVisualStyle> = { ...rawStylePatch };
+      if (stylePatch.opacity !== undefined) {
+        stylePatch.opacity = Math.max(0.1, Math.min(1, stylePatch.opacity));
+      }
+      if (stylePatch.borderWidthPt !== undefined) {
+        stylePatch.borderWidthPt = Math.max(0, Math.min(12, stylePatch.borderWidthPt));
+      }
+      if (stylePatch.cornerRadiusPt !== undefined) {
+        stylePatch.cornerRadiusPt = Math.max(0, stylePatch.cornerRadiusPt);
+      }
+
+      const hasStyleKeys = Object.keys(stylePatch).length > 0;
+      const hasLockKeys = locked !== undefined || aspectLocked !== undefined;
+      if (!hasStyleKeys && !hasLockKeys) return state;
+
+      const plainIdsByPage = new Map<string, Set<string>>();
+      const gridSlotsByPage = new Map<string, Set<number>>();
+      const zineTargets = new Map<string, Array<number | undefined>>();
+
+      for (const t of action.targets) {
+        if (t.kind === 'plain-item') {
+          let set = plainIdsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            plainIdsByPage.set(t.pageId, set);
+          }
+          set.add(t.itemId);
+        } else if (t.kind === 'grid-slot') {
+          let set = gridSlotsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            gridSlotsByPage.set(t.pageId, set);
+          }
+          set.add(t.slotIndex);
+        } else if (t.kind === 'zine-page') {
+          let list = zineTargets.get(t.pageId);
+          if (!list) {
+            list = [];
+            zineTargets.set(t.pageId, list);
+          }
+          list.push(t.subSlotIndex);
+        }
+      }
+
+      let changed = false;
+      let monthlyPages = state.monthlyPages;
+      let zinePages = state.zinePages;
+
+      if (plainIdsByPage.size > 0 || (hasStyleKeys && gridSlotsByPage.size > 0)) {
+        monthlyPages = monthlyPages.map((page) => {
+          let nextPage = page;
+          const plainIds = plainIdsByPage.get(page.id);
+          if (plainIds && plainIds.size > 0) {
+            const currentItems = getMonthlyFreeformList(nextPage);
+            let hit = false;
+            const updatedItems = currentItems.map((item) => {
+              if (!plainIds.has(item.id)) return item;
+              hit = true;
+              return {
+                ...item,
+                ...stylePatch,
+                ...(locked !== undefined ? { locked } : {}),
+                ...(aspectLocked !== undefined ? { aspectLocked } : {}),
+              };
+            });
+            if (hit) {
+              changed = true;
+              nextPage = setMonthlyFreeformList(nextPage, updatedItems);
+            }
+          }
+          const slotIndices = gridSlotsByPage.get(page.id);
+          if (hasStyleKeys && slotIndices && slotIndices.size > 0 && nextPage.kind === 'grid') {
+            let slotHit = false;
+            const nextSlots = nextPage.slots.map((slot, idx) => {
+              if (!slot || !slotIndices.has(idx)) return slot;
+              slotHit = true;
+              return { ...slot, ...stylePatch };
+            });
+            if (slotHit) {
+              changed = true;
+              nextPage = { ...nextPage, slots: nextSlots };
+            }
+          }
+          return nextPage;
+        });
+      }
+
+      if (hasStyleKeys && zineTargets.size > 0) {
+        zinePages = zinePages.map((page) => {
+          const subIndices = zineTargets.get(page.id);
+          if (!subIndices) return page;
+          let working = page;
+          for (const subIdx of subIndices) {
+            const res = updateZineSlot(working, subIdx, (slot) => ({ ...slot, ...stylePatch }));
+            if (res.changed) {
+              changed = true;
+              working = res.page;
+            }
+          }
+          return working;
+        });
+      }
+
+      return changed ? { ...state, monthlyPages, zinePages, updatedAt: touch() } : state;
+    }
+
+    case 'ROTATE_ITEMS_BATCH': {
+      if (action.targets.length === 0) return state;
+      const delta = action.deltaDeg ?? 90;
+      const plainIdsByPage = new Map<string, Set<string>>();
+      const gridSlotsByPage = new Map<string, Set<number>>();
+      const labelsByPage = new Map<string, Set<string>>();
+      const zineTargets = new Map<string, Array<number | undefined>>();
+
+      for (const t of action.targets) {
+        if (t.kind === 'plain-item') {
+          let set = plainIdsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            plainIdsByPage.set(t.pageId, set);
+          }
+          set.add(t.itemId);
+        } else if (t.kind === 'grid-slot') {
+          let set = gridSlotsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            gridSlotsByPage.set(t.pageId, set);
+          }
+          set.add(t.slotIndex);
+        } else if (t.kind === 'label') {
+          let set = labelsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            labelsByPage.set(t.pageId, set);
+          }
+          set.add(t.labelId);
+        } else if (t.kind === 'zine-page') {
+          let list = zineTargets.get(t.pageId);
+          if (!list) {
+            list = [];
+            zineTargets.set(t.pageId, list);
+          }
+          list.push(t.subSlotIndex);
+        }
+      }
+
+      let changed = false;
+      const monthlyPages = state.monthlyPages.map((page) => {
+        let nextPage = page;
+        const plainIds = plainIdsByPage.get(page.id);
+        if (plainIds && plainIds.size > 0) {
+          const currentItems = getMonthlyFreeformList(nextPage);
+          let hit = false;
+          const updatedItems = currentItems.map((item) => {
+            if (!plainIds.has(item.id) || item.locked) return item;
+            hit = true;
+            return rotateFreeformItem(item, delta, state.orientation);
+          });
+          if (hit) {
+            changed = true;
+            nextPage = setMonthlyFreeformList(nextPage, updatedItems);
+          }
+        }
+        const slotIndices = gridSlotsByPage.get(page.id);
+        if (slotIndices && slotIndices.size > 0 && nextPage.kind === 'grid') {
+          let slotHit = false;
+          const nextSlots = nextPage.slots.map((slot, idx) => {
+            if (!slot || !slotIndices.has(idx)) return slot;
+            slotHit = true;
+            return { ...slot, rotation: rotateDeg(slot.rotation, delta) };
+          });
+          if (slotHit) {
+            changed = true;
+            nextPage = { ...nextPage, slots: nextSlots };
+          }
+        }
+        const labelIds = labelsByPage.get(page.id);
+        if (labelIds && labelIds.size > 0) {
+          let labelHit = false;
+          const nextLabels = nextPage.labels.map((label) => {
+            if (!labelIds.has(label.id)) return label;
+            labelHit = true;
+            return { ...label, rotation: rotateDeg(label.rotation, delta) };
+          });
+          if (labelHit) {
+            changed = true;
+            nextPage = { ...nextPage, labels: nextLabels };
+          }
+        }
+        return nextPage;
+      });
+
+      const zinePages = state.zinePages.map((page) => {
+        let nextPage = page;
+        const subIndices = zineTargets.get(page.id);
+        if (subIndices) {
+          for (const subIdx of subIndices) {
+            const res = updateZineSlot(nextPage, subIdx, (slot) => ({
+              ...slot,
+              rotation: rotateDeg(slot.rotation, delta),
+            }));
+            if (res.changed) {
+              changed = true;
+              nextPage = res.page;
+            }
+          }
+        }
+        const labelIds = labelsByPage.get(page.id);
+        if (labelIds && labelIds.size > 0) {
+          let labelHit = false;
+          const nextLabels = nextPage.labels.map((label) => {
+            if (!labelIds.has(label.id)) return label;
+            labelHit = true;
+            return { ...label, rotation: rotateDeg(label.rotation, delta) };
+          });
+          if (labelHit) {
+            changed = true;
+            nextPage = { ...nextPage, labels: nextLabels };
+          }
+        }
+        return nextPage;
+      });
+
+      return changed ? { ...state, monthlyPages, zinePages, updatedAt: touch() } : state;
+    }
+
+    case 'TOGGLE_FIT_ITEMS_BATCH': {
+      if (action.targets.length === 0) return state;
+      const plainIdsByPage = new Map<string, Set<string>>();
+      const gridSlotsByPage = new Map<string, Set<number>>();
+      const zineTargets = new Map<string, Array<number | undefined>>();
+
+      for (const t of action.targets) {
+        if (t.kind === 'plain-item') {
+          let set = plainIdsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            plainIdsByPage.set(t.pageId, set);
+          }
+          set.add(t.itemId);
+        } else if (t.kind === 'grid-slot') {
+          let set = gridSlotsByPage.get(t.pageId);
+          if (!set) {
+            set = new Set();
+            gridSlotsByPage.set(t.pageId, set);
+          }
+          set.add(t.slotIndex);
+        } else if (t.kind === 'zine-page') {
+          let list = zineTargets.get(t.pageId);
+          if (!list) {
+            list = [];
+            zineTargets.set(t.pageId, list);
+          }
+          list.push(t.subSlotIndex);
+        }
+      }
+
+      let changed = false;
+      const monthlyPages = state.monthlyPages.map((page) => {
+        let nextPage = page;
+        const plainIds = plainIdsByPage.get(page.id);
+        if (plainIds && plainIds.size > 0) {
+          const currentItems = getMonthlyFreeformList(nextPage);
+          let hit = false;
+          const updatedItems = currentItems.map((item) => {
+            if (!plainIds.has(item.id)) return item;
+            hit = true;
+            return {
+              ...item,
+              fitMode: item.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
+            };
+          });
+          if (hit) {
+            changed = true;
+            nextPage = setMonthlyFreeformList(nextPage, updatedItems);
+          }
+        }
+        const slotIndices = gridSlotsByPage.get(page.id);
+        if (slotIndices && slotIndices.size > 0 && nextPage.kind === 'grid') {
+          let slotHit = false;
+          const nextSlots = nextPage.slots.map((slot, idx) => {
+            if (!slot || !slotIndices.has(idx)) return slot;
+            slotHit = true;
+            return {
+              ...slot,
+              fitMode: slot.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
+            };
+          });
+          if (slotHit) {
+            changed = true;
+            nextPage = { ...nextPage, slots: nextSlots };
+          }
+        }
+        return nextPage;
+      });
+
+      const zinePages = state.zinePages.map((page) => {
+        const subIndices = zineTargets.get(page.id);
+        if (!subIndices) return page;
+        let working = page;
+        for (const subIdx of subIndices) {
+          const res = updateZineSlot(working, subIdx, (slot) => ({
+            ...slot,
+            fitMode: slot.fitMode === 'cover' ? ('contain' as const) : ('cover' as const),
+          }));
+          if (res.changed) {
+            changed = true;
+            working = res.page;
+          }
+        }
+        return working;
+      });
+
+      return changed ? { ...state, monthlyPages, zinePages, updatedAt: touch() } : state;
+    }
+
+    case 'REPLACE_PHOTO_ON_TARGET': {
+      const target = action.target;
+      const photos = registerPhotos(state.photos, [action.photo]);
+
+      if (target.kind === 'plain-item') {
+        const { monthlyPages, changed } = applyFreeformPageTransform(
+          state.monthlyPages,
+          target.pageId,
+          (items) => {
+            let hit = false;
+            const next = items.map((item) => {
+              if (item.id !== target.itemId || item.locked) return item;
+              hit = true;
+              return { ...item, photoId: action.photo.id, crop: undefined };
+            });
+            return hit ? next : items;
+          },
+        );
+        if (!changed) return state;
+        const pruned = pruneUnreferencedPhotos(photos, monthlyPages, state.zinePages);
+        return { ...state, photos: pruned, monthlyPages, updatedAt: touch() };
+      }
+
+      if (target.kind === 'grid-slot') {
+        let changed = false;
+        const monthlyPages = state.monthlyPages.map((page) => {
+          if (page.id !== target.pageId || page.kind !== 'grid') return page;
+          const existing = page.slots[target.slotIndex];
+          if (!existing) return page;
+          changed = true;
+          const nextSlots = [...page.slots];
+          nextSlots[target.slotIndex] = { ...existing, photoId: action.photo.id, crop: undefined };
+          return { ...page, slots: nextSlots };
+        });
+        if (!changed) return state;
+        const pruned = pruneUnreferencedPhotos(photos, monthlyPages, state.zinePages);
+        return { ...state, photos: pruned, monthlyPages, updatedAt: touch() };
+      }
+
+      if (target.kind === 'zine-page') {
+        let changed = false;
+        const perPage = state.zinePhotosPerPage ?? 1;
+        const zinePages = state.zinePages.map((page) => {
+          if (page.id !== target.pageId) return page;
+          const res = updateZineSlot(page, target.subSlotIndex, (slot) => ({
+            ...slot,
+            photoId: action.photo.id,
+            crop: undefined,
+          }));
+          if (res.changed) {
+            changed = true;
+            return res.page;
+          }
+          // If the target zine slot was empty, fill it cleanly with a default item.
+          changed = true;
+          const freshItem = getDefaultZineItemForPhoto(action.photo);
+          const subIdx = Math.max(0, Math.min(perPage - 1, target.subSlotIndex ?? 0));
+          const nextItems = getZinePageItems(page, perPage);
+          nextItems[subIdx] = freshItem;
+          return {
+            ...page,
+            item: subIdx === 0 ? freshItem : (page.item ?? freshItem),
+            items: nextItems,
+          };
+        });
+        if (!changed) return state;
+        const pruned = pruneUnreferencedPhotos(photos, state.monthlyPages, zinePages);
+        return { ...state, photos: pruned, zinePages, updatedAt: touch() };
+      }
+
+      return state;
+    }
+
+    case 'COMMIT_CROP_WITH_BOUNDS': {
+      const { target, bounds, fitMode } = action;
+      const normalizedCrop = normalizeCropValue(action.crop);
+      const { monthlyPages, changed } = applyFreeformPageTransform(
+        state.monthlyPages,
+        target.pageId,
+        (items) => {
+          let hit = false;
+          const next = items.map((item) => {
+            if (item.id !== target.itemId || item.locked) return item;
+            const width = Math.max(0.02, Math.min(1, bounds.width));
+            const height = Math.max(0.02, Math.min(1, bounds.height));
+            const x = Math.max(0, Math.min(1 - width, bounds.x));
+            const y = Math.max(0, Math.min(1 - height, bounds.y));
+            hit = true;
+            return {
+              ...item,
+              x,
+              y,
+              width,
+              height,
+              crop: normalizedCrop,
+              ...(fitMode ? { fitMode } : {}),
+            };
+          });
+          return hit ? next : items;
+        },
+      );
+      return changed ? { ...state, monthlyPages, updatedAt: touch() } : state;
+    }
+
+    case 'DUPLICATE_MONTHLY_PAGE': {
+      const { pages, duplicatedPage } = duplicateMonthlyPage(state.monthlyPages, action.pageId);
+      if (!duplicatedPage) return state;
+      return { ...state, monthlyPages: pages, updatedAt: touch() };
+    }
+
+    case 'REORDER_MONTHLY_PAGE': {
+      const monthlyPages = reorderMonthlyPage(
+        state.monthlyPages,
+        action.fromIndex,
+        action.toIndex,
+      );
+      if (monthlyPages === state.monthlyPages) return state;
+      return { ...state, monthlyPages, updatedAt: touch() };
+    }
+
     default:
       return state;
   }
@@ -1198,26 +2063,41 @@ export function useProjectStore() {
   const [isExporting, setIsExporting] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
+  const [historyVersion, setHistoryVersion] = useState(0);
 
   const projectRef = useRef<Project | null>(null);
   const historyPastRef = useRef<Project[]>([]);
   const historyFutureRef = useRef<Project[]>([]);
-  const clipboardRef = useRef<
-    Array<{
-      photoId: string;
-      asset?: PhotoAsset;
-      width: number;
-      height: number;
-      x: number;
-      y: number;
-      rotation: RotationDeg;
-      fitMode: 'cover' | 'contain';
-      isFrame?: boolean;
-      frameRatio?: AspectClass;
-      crop?: PhotoCrop;
-      sourcePageId: string;
-    }>
-  >([]);
+  type ClipboardEntry =
+    | {
+        kind: 'item';
+        photoId: string;
+        asset?: PhotoAsset;
+        width: number;
+        height: number;
+        x: number;
+        y: number;
+        rotation: RotationDeg;
+        fitMode: 'cover' | 'contain';
+        isFrame?: boolean;
+        frameRatio?: AspectClass;
+        crop?: PhotoCrop;
+        flipX?: boolean;
+        flipY?: boolean;
+        clipShape?: ClipShape;
+        cornerRadiusPt?: number;
+        borderWidthPt?: number;
+        borderColor?: string;
+        opacity?: number;
+        aspectLocked?: boolean;
+        sourcePageId: string;
+      }
+    | {
+        kind: 'label';
+        label: TextLabel;
+        sourcePageId: string;
+      };
+  const clipboardRef = useRef<ClipboardEntry[]>([]);
   const photoUrlCacheRef = useRef<Map<string, string>>(new Map());
   const loadingPhotoIdsRef = useRef<Set<string>>(new Set());
   const coverUrlCacheRef = useRef<Map<string, string>>(new Map());
@@ -1288,7 +2168,7 @@ export function useProjectStore() {
     const registeredIds = new Set(Object.keys(project.photos));
     // Keep photo blobs alive while referenced by undo history or the clipboard so Cut/Paste & Undo never lose images.
     for (const entry of clipboardRef.current) {
-      if (entry.photoId) registeredIds.add(entry.photoId);
+      if (entry.kind === 'item' && entry.photoId) registeredIds.add(entry.photoId);
     }
     for (const snap of historyPastRef.current) {
       for (const pid of Object.keys(snap.photos)) registeredIds.add(pid);
@@ -1333,17 +2213,6 @@ export function useProjectStore() {
         });
     }
   }, [project, syncPhotoUrlsSnapshot]);
-
-  // Global Escape cancels active selection / armed tap-to-swap.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setSelection(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
 
   // Revoke all Object URLs and flush pending save on unmount.
   useEffect(() => {
@@ -1393,31 +2262,38 @@ export function useProjectStore() {
         historyPastRef.current.shift();
       }
       historyFutureRef.current = [];
+      setHistoryVersion((v) => v + 1);
 
       projectRef.current = next;
       setProject(next);
 
-      if (action.type === 'ADD_MONTHLY_PAGE') {
+      if (action.type === 'ADD_MONTHLY_PAGE' || action.type === 'DUPLICATE_MONTHLY_PAGE') {
         const prevIds = new Set(current.monthlyPages.map((p) => p.id));
         const added = next.monthlyPages.find((p) => !prevIds.has(p.id));
         if (added) {
           setActivePageId(added.id);
           setSelection(null);
+          setMultiSelection([]);
         }
       } else if (action.type === 'DELETE_MONTHLY_PAGE') {
         setActivePageId((prevActive) => getValidPageId(next, prevActive));
         setSelection((prevSel) =>
           prevSel && prevSel.pageId === action.pageId ? null : prevSel,
         );
+        setMultiSelection((prevMulti) =>
+          prevMulti.filter((sel) => sel && sel.pageId !== action.pageId),
+        );
       } else if (action.type === 'SET_MODE') {
         setActivePageId((prevActive) => getValidPageId(next, prevActive));
         setSelection(null);
+        setMultiSelection([]);
       } else if (action.type === 'ADD_ZINE_SIGNATURE') {
         const prevIds = new Set(current.zinePages.map((p) => p.id));
         const firstAdded = next.zinePages.find((p) => !prevIds.has(p.id));
         if (firstAdded) {
           setActivePageId(firstAdded.id);
           setSelection(null);
+          setMultiSelection([]);
         }
       }
 
@@ -1480,15 +2356,24 @@ export function useProjectStore() {
     [],
   );
 
+  const resetHistoryAndSelection = useCallback(() => {
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    clipboardRef.current = [];
+    setHistoryVersion(0);
+    setSelection(null);
+    setMultiSelection([]);
+  }, []);
+
   const createEmpty = useCallback(
     async (mode: AppMode, orientation: Orientation, zinePhotosPerPage: ZinePhotosPerPage = 4) => {
       setStatusError(null);
       revokeActivePhotoUrls();
+      resetHistoryAndSelection();
       const fresh = createEmptyProject({ mode, orientation, zinePhotosPerPage });
       projectRef.current = fresh;
       setProject(fresh);
       setActivePageId(getFirstPageId(fresh));
-      setSelection(null);
       setToolSettings(DEFAULT_TOOL_SETTINGS);
       dirtyRef.current = false;
       try {
@@ -1498,7 +2383,7 @@ export function useProjectStore() {
         setStatusError(err instanceof Error ? err.message : 'Failed to save new project.');
       }
     },
-    [refreshPastBuilds, revokeActivePhotoUrls],
+    [refreshPastBuilds, resetHistoryAndSelection, revokeActivePhotoUrls],
   );
 
   const createAndImport = useCallback(
@@ -1512,6 +2397,7 @@ export function useProjectStore() {
       setStatusError(null);
       setIsImporting(true);
       revokeActivePhotoUrls();
+      resetHistoryAndSelection();
 
       const fresh = createEmptyProject({ mode, orientation, zinePhotosPerPage });
       projectRef.current = fresh;
@@ -1527,7 +2413,6 @@ export function useProjectStore() {
         projectRef.current = populated;
         setProject(populated);
         setActivePageId(getFirstPageId(populated));
-        setSelection(null);
         setToolSettings(DEFAULT_TOOL_SETTINGS);
         syncPhotoUrlsSnapshot();
         dirtyRef.current = false;
@@ -1539,7 +2424,13 @@ export function useProjectStore() {
         setIsImporting(false);
       }
     },
-    [decodeAndStoreFiles, refreshPastBuilds, revokeActivePhotoUrls, syncPhotoUrlsSnapshot],
+    [
+      decodeAndStoreFiles,
+      refreshPastBuilds,
+      resetHistoryAndSelection,
+      revokeActivePhotoUrls,
+      syncPhotoUrlsSnapshot,
+    ],
   );
 
   const openBuild = useCallback(
@@ -1553,17 +2444,17 @@ export function useProjectStore() {
           return;
         }
         revokeActivePhotoUrls();
+        resetHistoryAndSelection();
         projectRef.current = loaded;
         setProject(loaded);
         setActivePageId(getFirstPageId(loaded));
-        setSelection(null);
         setToolSettings(DEFAULT_TOOL_SETTINGS);
         dirtyRef.current = false;
       } catch (err) {
         setStatusError(err instanceof Error ? err.message : 'Failed to open build.');
       }
     },
-    [refreshPastBuilds, revokeActivePhotoUrls],
+    [refreshPastBuilds, resetHistoryAndSelection, revokeActivePhotoUrls],
   );
 
   const deleteBuild = useCallback(
@@ -1582,7 +2473,7 @@ export function useProjectStore() {
           projectRef.current = null;
           setProject(null);
           setActivePageId('');
-          setSelection(null);
+          resetHistoryAndSelection();
           revokeActivePhotoUrls();
         }
         await deleteProject(projectId);
@@ -1591,7 +2482,7 @@ export function useProjectStore() {
         setStatusError(err instanceof Error ? err.message : 'Failed to delete build.');
       }
     },
-    [pastBuilds, refreshPastBuilds, revokeActivePhotoUrls],
+    [pastBuilds, refreshPastBuilds, resetHistoryAndSelection, revokeActivePhotoUrls],
   );
 
   const closeProjectToHome = useCallback(async () => {
@@ -1611,10 +2502,10 @@ export function useProjectStore() {
     projectRef.current = null;
     setProject(null);
     setActivePageId('');
-    setSelection(null);
+    resetHistoryAndSelection();
     revokeActivePhotoUrls();
     await refreshPastBuilds();
-  }, [refreshPastBuilds, revokeActivePhotoUrls]);
+  }, [refreshPastBuilds, resetHistoryAndSelection, revokeActivePhotoUrls]);
 
   const importFilesToProject = useCallback(
     async (files: File[]) => {
@@ -1791,6 +2682,7 @@ export function useProjectStore() {
     const prev = historyPastRef.current.pop();
     if (!current || !prev) return;
     historyFutureRef.current.push(current);
+    setHistoryVersion((v) => v + 1);
     projectRef.current = prev;
     setProject(prev);
     setActivePageId((active) => getValidPageId(prev, active));
@@ -1804,6 +2696,7 @@ export function useProjectStore() {
     const next = historyFutureRef.current.pop();
     if (!current || !next) return;
     historyPastRef.current.push(current);
+    setHistoryVersion((v) => v + 1);
     projectRef.current = next;
     setProject(next);
     setActivePageId((active) => getValidPageId(next, active));
@@ -1817,76 +2710,122 @@ export function useProjectStore() {
     return selection ? [selection] : [];
   }, [multiSelection, selection]);
 
+  const buildClipboardEntries = useCallback(
+    (current: Project, targets: SelectionTarget[], skipLockedPlainItems: boolean): ClipboardEntry[] => {
+      const entries: ClipboardEntry[] = [];
+      for (const target of targets) {
+        if (!target || target.kind === 'zine-page') continue;
+        const page = current.monthlyPages.find((p) => p.id === target.pageId);
+        if (!page) continue;
+
+        if (target.kind === 'label') {
+          const label = page.labels.find((l) => l.id === target.labelId);
+          if (!label) continue;
+          entries.push({
+            kind: 'label',
+            label: { ...label },
+            sourcePageId: page.id,
+          });
+        } else if (target.kind === 'grid-slot' && page.kind === 'grid') {
+          const slot = page.slots[target.slotIndex];
+          if (!slot || !slot.photoId) continue;
+          entries.push({
+            kind: 'item',
+            photoId: slot.photoId,
+            asset: current.photos[slot.photoId],
+            x: (target.slotIndex % page.cols) / page.cols,
+            y: Math.floor(target.slotIndex / page.cols) / page.rows,
+            width: 1 / page.cols,
+            height: 1 / page.rows,
+            rotation: slot.rotation,
+            fitMode: slot.fitMode,
+            crop: slot.crop ? { ...slot.crop } : undefined,
+            flipX: slot.flipX,
+            flipY: slot.flipY,
+            clipShape: slot.clipShape,
+            cornerRadiusPt: slot.cornerRadiusPt,
+            borderWidthPt: slot.borderWidthPt,
+            borderColor: slot.borderColor,
+            opacity: slot.opacity,
+            sourcePageId: page.id,
+          });
+        } else if (target.kind === 'plain-item') {
+          const list = getMonthlyFreeformList(page);
+          const item = list.find((it) => it.id === target.itemId);
+          if (!item || (skipLockedPlainItems && item.locked)) continue;
+          entries.push({
+            kind: 'item',
+            photoId: item.photoId,
+            asset: item.photoId ? current.photos[item.photoId] : undefined,
+            x: item.x,
+            y: item.y,
+            width: item.width,
+            height: item.height,
+            rotation: item.rotation,
+            fitMode: item.fitMode,
+            isFrame: item.isFrame,
+            frameRatio: item.frameRatio,
+            crop: item.crop ? { ...item.crop } : undefined,
+            flipX: item.flipX,
+            flipY: item.flipY,
+            clipShape: item.clipShape,
+            cornerRadiusPt: item.cornerRadiusPt,
+            borderWidthPt: item.borderWidthPt,
+            borderColor: item.borderColor,
+            opacity: item.opacity,
+            aspectLocked: item.aspectLocked,
+            sourcePageId: page.id,
+          });
+        }
+      }
+      return entries;
+    },
+    [],
+  );
+
   const copySelection = useCallback(() => {
     const current = projectRef.current;
     if (!current || current.mode !== 'monthly') return 0;
     const targets = getActiveSelectionTargets();
     if (targets.length === 0) return 0;
 
-    const entries: typeof clipboardRef.current = [];
-    for (const target of targets) {
-      if (!target || target.kind === 'zine-page' || target.kind === 'label') continue;
-      const page = current.monthlyPages.find((p) => p.id === target.pageId);
-      if (!page) continue;
-
-      if (target.kind === 'grid-slot' && page.kind === 'grid') {
-        const slot = page.slots[target.slotIndex];
-        if (!slot || !slot.photoId) continue;
-        entries.push({
-          photoId: slot.photoId,
-          asset: current.photos[slot.photoId],
-          x: (target.slotIndex % page.cols) / page.cols,
-          y: Math.floor(target.slotIndex / page.cols) / page.rows,
-          width: 1 / page.cols,
-          height: 1 / page.rows,
-          rotation: slot.rotation,
-          fitMode: slot.fitMode,
-          crop: slot.crop,
-          sourcePageId: page.id,
-        });
-      } else if (target.kind === 'plain-item') {
-        const list = page.kind === 'plain' ? page.items : (page.extraItems ?? []);
-        const item = list.find((it) => it.id === target.itemId);
-        if (!item) continue;
-        entries.push({
-          photoId: item.photoId,
-          asset: item.photoId ? current.photos[item.photoId] : undefined,
-          x: item.x,
-          y: item.y,
-          width: item.width,
-          height: item.height,
-          rotation: item.rotation,
-          fitMode: item.fitMode,
-          isFrame: item.isFrame,
-          frameRatio: item.frameRatio,
-          crop: item.crop,
-          sourcePageId: page.id,
-        });
-      }
-    }
-
+    const entries = buildClipboardEntries(current, targets, false);
     if (entries.length > 0) {
       clipboardRef.current = entries;
     }
     return entries.length;
-  }, [getActiveSelectionTargets]);
+  }, [buildClipboardEntries, getActiveSelectionTargets]);
 
   const cutSelection = useCallback(() => {
-    const copiedCount = copySelection();
-    if (copiedCount === 0) return 0;
-    const targets = getActiveSelectionTargets();
     const current = projectRef.current;
-    if (!current) return 0;
+    if (!current || current.mode !== 'monthly') return 0;
+    const targets = getActiveSelectionTargets();
+    if (targets.length === 0) return 0;
+
+    // Skip locked plain-items before mutating or pushing an undo snapshot.
+    const entries = buildClipboardEntries(current, targets, true);
+    if (entries.length === 0) return 0;
+
+    clipboardRef.current = entries;
 
     // Push a single undo snapshot for the cut operation.
     historyPastRef.current.push(current);
     if (historyPastRef.current.length > 30) historyPastRef.current.shift();
     historyFutureRef.current = [];
+    setHistoryVersion((v) => v + 1);
 
     let next = current;
     for (const target of targets) {
-      if (!target || target.kind === 'zine-page' || target.kind === 'label') continue;
-      if (target.kind === 'grid-slot') {
+      if (!target || target.kind === 'zine-page') continue;
+      if (target.kind === 'label') {
+        next = {
+          ...next,
+          monthlyPages: next.monthlyPages.map((p) => {
+            if (p.id !== target.pageId) return p;
+            return { ...p, labels: p.labels.filter((l) => l.id !== target.labelId) };
+          }),
+        };
+      } else if (target.kind === 'grid-slot') {
         next = {
           ...next,
           monthlyPages: next.monthlyPages.map((p) => {
@@ -1901,13 +2840,13 @@ export function useProjectStore() {
           ...next,
           monthlyPages: next.monthlyPages.map((p) => {
             if (p.id !== target.pageId) return p;
-            if (p.kind === 'plain') {
-              return { ...p, items: p.items.filter((it) => it.id !== target.itemId) };
-            }
-            return {
-              ...p,
-              extraItems: (p.extraItems ?? []).filter((it) => it.id !== target.itemId),
-            };
+            const list = getMonthlyFreeformList(p);
+            const found = list.find((it) => it.id === target.itemId);
+            if (!found || found.locked) return p;
+            return setMonthlyFreeformList(
+              p,
+              list.filter((it) => it.id !== target.itemId),
+            );
           }),
         };
       }
@@ -1919,8 +2858,8 @@ export function useProjectStore() {
     setSelection(null);
     setMultiSelection([]);
     scheduleAutosave(next);
-    return copiedCount;
-  }, [copySelection, getActiveSelectionTargets, scheduleAutosave]);
+    return entries.length;
+  }, [buildClipboardEntries, getActiveSelectionTargets, scheduleAutosave]);
 
   const pasteClipboard = useCallback(
     (targetPageId: string) => {
@@ -1934,10 +2873,11 @@ export function useProjectStore() {
       historyPastRef.current.push(current);
       if (historyPastRef.current.length > 30) historyPastRef.current.shift();
       historyFutureRef.current = [];
+      setHistoryVersion((v) => v + 1);
 
       const nextPhotos = { ...current.photos };
       for (const entry of entries) {
-        if (entry.photoId && entry.asset) {
+        if (entry.kind === 'item' && entry.photoId && entry.asset) {
           nextPhotos[entry.photoId] = entry.asset;
         }
       }
@@ -1946,25 +2886,50 @@ export function useProjectStore() {
       const nextPages = current.monthlyPages.map((page) => {
         if (page.id !== targetPageId) return page;
 
+        const nextLabels = [...page.labels];
+        for (const entry of entries) {
+          if (entry.kind !== 'label') continue;
+          const offset = entry.sourcePageId === page.id ? 0.03 : 0;
+          const labelId = createStoreId('label');
+          nextLabels.push({
+            ...entry.label,
+            id: labelId,
+            x: Math.max(0, Math.min(0.95, entry.label.x + offset)),
+            y: Math.max(0, Math.min(0.95, entry.label.y + offset)),
+          });
+          newSelections.push({ kind: 'label', pageId: page.id, labelId });
+        }
+
+        const itemEntries = entries.filter(
+          (e): e is Extract<ClipboardEntry, { kind: 'item' }> => e.kind === 'item',
+        );
+
         if (page.kind === 'grid' && (current.showGridOverlay ?? true)) {
           const slots = [...page.slots];
           const extraItems = [...(page.extraItems ?? [])];
           let nextZ =
             extraItems.length > 0 ? Math.max(...extraItems.map((it) => it.zIndex)) + 1 : 1;
 
-          for (const entry of entries) {
+          for (const entry of itemEntries) {
             const emptyIdx = slots.findIndex((s) => s === null);
             if (!entry.isFrame && entry.photoId && emptyIdx !== -1) {
               slots[emptyIdx] = {
                 photoId: entry.photoId,
                 rotation: entry.rotation,
                 fitMode: entry.fitMode,
-                crop: entry.crop,
+                crop: entry.crop ? { ...entry.crop } : undefined,
+                flipX: entry.flipX,
+                flipY: entry.flipY,
+                clipShape: entry.clipShape,
+                cornerRadiusPt: entry.cornerRadiusPt,
+                borderWidthPt: entry.borderWidthPt,
+                borderColor: entry.borderColor,
+                opacity: entry.opacity,
               };
               newSelections.push({ kind: 'grid-slot', pageId: page.id, slotIndex: emptyIdx });
             } else {
               const offset = entry.sourcePageId === page.id ? 0.03 : 0;
-              const itemId = `item-paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+              const itemId = createStoreId('item-paste');
               extraItems.push({
                 id: itemId,
                 photoId: entry.photoId,
@@ -1977,22 +2942,30 @@ export function useProjectStore() {
                 zIndex: nextZ,
                 isFrame: entry.isFrame,
                 frameRatio: entry.frameRatio,
-                crop: entry.crop,
+                crop: entry.crop ? { ...entry.crop } : undefined,
+                flipX: entry.flipX,
+                flipY: entry.flipY,
+                clipShape: entry.clipShape,
+                cornerRadiusPt: entry.cornerRadiusPt,
+                borderWidthPt: entry.borderWidthPt,
+                borderColor: entry.borderColor,
+                opacity: entry.opacity,
+                aspectLocked: entry.aspectLocked,
               });
               nextZ += 1;
               newSelections.push({ kind: 'plain-item', pageId: page.id, itemId });
             }
           }
-          return { ...page, slots, extraItems };
+          return { ...page, slots, extraItems, labels: nextLabels };
         }
 
         // Plain page OR Grid page with Show Grid toggled OFF
         const targetList = page.kind === 'plain' ? [...page.items] : [...(page.extraItems ?? [])];
         let nextZ =
           targetList.length > 0 ? Math.max(...targetList.map((it) => it.zIndex)) + 1 : 1;
-        for (const entry of entries) {
+        for (const entry of itemEntries) {
           const offset = entry.sourcePageId === page.id ? 0.03 : 0;
-          const itemId = `item-paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+          const itemId = createStoreId('item-paste');
           targetList.push({
             id: itemId,
             photoId: entry.photoId,
@@ -2005,14 +2978,22 @@ export function useProjectStore() {
             zIndex: nextZ,
             isFrame: entry.isFrame,
             frameRatio: entry.frameRatio,
-            crop: entry.crop,
+            crop: entry.crop ? { ...entry.crop } : undefined,
+            flipX: entry.flipX,
+            flipY: entry.flipY,
+            clipShape: entry.clipShape,
+            cornerRadiusPt: entry.cornerRadiusPt,
+            borderWidthPt: entry.borderWidthPt,
+            borderColor: entry.borderColor,
+            opacity: entry.opacity,
+            aspectLocked: entry.aspectLocked,
           });
           nextZ += 1;
           newSelections.push({ kind: 'plain-item', pageId: page.id, itemId });
         }
         return page.kind === 'plain'
-          ? { ...page, items: targetList }
-          : { ...page, extraItems: targetList };
+          ? { ...page, items: targetList, labels: nextLabels }
+          : { ...page, extraItems: targetList, labels: nextLabels };
       });
 
       const next: Project = {
@@ -2029,6 +3010,268 @@ export function useProjectStore() {
       return entries.length;
     },
     [scheduleAutosave],
+  );
+
+  const duplicateSelection = useCallback(
+    (targetPageId?: string): SelectionTarget[] => {
+      const current = projectRef.current;
+      if (!current) return [];
+      const targets = getActiveSelectionTargets();
+      if (targets.length === 0) return [];
+
+      if (current.mode === 'zine') {
+        const createdTargets: SelectionTarget[] = [];
+        let changed = false;
+        const nextZinePages = current.zinePages.map((page) => {
+          const labelIds = new Set(
+            targets
+              .filter(
+                (t): t is Extract<SelectionTarget, { kind: 'label' }> =>
+                  Boolean(t && t.kind === 'label' && t.pageId === page.id),
+              )
+              .map((t) => t.labelId),
+          );
+          if (labelIds.size === 0) return page;
+          const addedLabels: TextLabel[] = [];
+          for (const label of page.labels) {
+            if (!labelIds.has(label.id)) continue;
+            const id = createStoreId('label');
+            addedLabels.push({
+              ...label,
+              id,
+              x: Math.max(0, Math.min(0.95, label.x + 0.025)),
+              y: Math.max(0, Math.min(0.95, label.y + 0.025)),
+            });
+            createdTargets.push({ kind: 'label', pageId: page.id, labelId: id });
+            changed = true;
+          }
+          return addedLabels.length > 0
+            ? { ...page, labels: [...page.labels, ...addedLabels] }
+            : page;
+        });
+
+        if (!changed) return [];
+        historyPastRef.current.push(current);
+        if (historyPastRef.current.length > 30) historyPastRef.current.shift();
+        historyFutureRef.current = [];
+        setHistoryVersion((v) => v + 1);
+
+        const next: Project = {
+          ...current,
+          zinePages: nextZinePages,
+          updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+        };
+        projectRef.current = next;
+        setProject(next);
+        setSelection(createdTargets[0] ?? null);
+        setMultiSelection(createdTargets.length > 1 ? createdTargets : []);
+        scheduleAutosave(next);
+        return createdTargets;
+      }
+
+      const fallbackPageId = targetPageId ?? targets[0]!.pageId;
+      const createdTargets: SelectionTarget[] = [];
+      let changed = false;
+
+      const nextMonthlyPages = current.monthlyPages.map((page) => {
+        const plainIds = new Set(
+          targets
+            .filter(
+              (t): t is Extract<SelectionTarget, { kind: 'plain-item' }> =>
+                Boolean(t && t.kind === 'plain-item' && t.pageId === page.id),
+            )
+            .map((t) => t.itemId),
+        );
+        const labelIds = new Set(
+          targets
+            .filter(
+              (t): t is Extract<SelectionTarget, { kind: 'label' }> =>
+                Boolean(t && t.kind === 'label' && t.pageId === page.id),
+            )
+            .map((t) => t.labelId),
+        );
+        const slotTargets = targets.filter(
+          (t): t is Extract<SelectionTarget, { kind: 'grid-slot' }> =>
+            Boolean(t && t.kind === 'grid-slot' && t.pageId === page.id),
+        );
+
+        if (
+          plainIds.size === 0 &&
+          labelIds.size === 0 &&
+          slotTargets.length === 0 &&
+          page.id !== fallbackPageId
+        ) {
+          return page;
+        }
+
+        let workingPage = page;
+
+        if (plainIds.size > 0) {
+          const dupResult = duplicateFreeformItems(getMonthlyFreeformList(workingPage), plainIds);
+          if (dupResult.createdIds.length > 0) {
+            changed = true;
+            workingPage = setMonthlyFreeformList(workingPage, dupResult.items);
+            for (const id of dupResult.createdIds) {
+              createdTargets.push({ kind: 'plain-item', pageId: page.id, itemId: id });
+            }
+          }
+        }
+
+        if (labelIds.size > 0) {
+          const addedLabels: TextLabel[] = [];
+          for (const label of workingPage.labels) {
+            if (!labelIds.has(label.id)) continue;
+            const id = createStoreId('label');
+            addedLabels.push({
+              ...label,
+              id,
+              x: Math.max(0, Math.min(0.95, label.x + 0.025)),
+              y: Math.max(0, Math.min(0.95, label.y + 0.025)),
+            });
+            createdTargets.push({ kind: 'label', pageId: page.id, labelId: id });
+            changed = true;
+          }
+          if (addedLabels.length > 0) {
+            workingPage = { ...workingPage, labels: [...workingPage.labels, ...addedLabels] };
+          }
+        }
+
+        if (slotTargets.length > 0 && workingPage.kind === 'grid') {
+          const slots = [...workingPage.slots];
+          const extraItems = [...(workingPage.extraItems ?? [])];
+          let nextZ =
+            extraItems.length > 0 ? Math.max(...extraItems.map((it) => it.zIndex)) + 1 : 1;
+
+          for (const st of slotTargets) {
+            const sourceSlot = workingPage.slots[st.slotIndex];
+            if (!sourceSlot || !sourceSlot.photoId) continue;
+            const emptyIdx =
+              (current.showGridOverlay ?? true) ? slots.findIndex((s) => s === null) : -1;
+            if (emptyIdx !== -1) {
+              slots[emptyIdx] = {
+                ...sourceSlot,
+                crop: sourceSlot.crop ? { ...sourceSlot.crop } : undefined,
+              };
+              createdTargets.push({ kind: 'grid-slot', pageId: page.id, slotIndex: emptyIdx });
+              changed = true;
+            } else {
+              // Detach duplicate as an extraItem when grid is full or grid overlay is off.
+              const width = 1 / workingPage.cols;
+              const height = 1 / workingPage.rows;
+              const slotX = (st.slotIndex % workingPage.cols) / workingPage.cols;
+              const slotY = Math.floor(st.slotIndex / workingPage.cols) / workingPage.rows;
+              const itemId = createStoreId('item-dup');
+              extraItems.push({
+                id: itemId,
+                photoId: sourceSlot.photoId,
+                x: Math.max(0, Math.min(1 - width, slotX + 0.025)),
+                y: Math.max(0, Math.min(1 - height, slotY + 0.025)),
+                width,
+                height,
+                rotation: sourceSlot.rotation,
+                fitMode: sourceSlot.fitMode,
+                zIndex: nextZ,
+                crop: sourceSlot.crop ? { ...sourceSlot.crop } : undefined,
+                flipX: sourceSlot.flipX,
+                flipY: sourceSlot.flipY,
+                clipShape: sourceSlot.clipShape,
+                cornerRadiusPt: sourceSlot.cornerRadiusPt,
+                borderWidthPt: sourceSlot.borderWidthPt,
+                borderColor: sourceSlot.borderColor,
+                opacity: sourceSlot.opacity,
+              });
+              nextZ += 1;
+              createdTargets.push({ kind: 'plain-item', pageId: page.id, itemId });
+              changed = true;
+            }
+          }
+
+          if (changed) {
+            workingPage = { ...workingPage, slots, extraItems };
+          }
+        }
+
+        return workingPage;
+      });
+
+      if (!changed || createdTargets.length === 0) return [];
+
+      historyPastRef.current.push(current);
+      if (historyPastRef.current.length > 30) historyPastRef.current.shift();
+      historyFutureRef.current = [];
+      setHistoryVersion((v) => v + 1);
+
+      const next: Project = {
+        ...current,
+        monthlyPages: nextMonthlyPages,
+        updatedAt: Math.max(Date.now(), current.updatedAt + 1),
+      };
+      projectRef.current = next;
+      setProject(next);
+      setSelection(createdTargets[0] ?? null);
+      setMultiSelection(createdTargets.length > 1 ? createdTargets : []);
+      scheduleAutosave(next);
+      return createdTargets;
+    },
+    [getActiveSelectionTargets, scheduleAutosave],
+  );
+
+  const selectAllOnPage = useCallback((pageId: string): SelectionTarget[] => {
+    const current = projectRef.current;
+    if (!current || current.mode !== 'monthly') return [];
+    const page = current.monthlyPages.find((p) => p.id === pageId);
+    if (!page) return [];
+
+    const targets: SelectionTarget[] = [];
+    if (page.kind === 'plain') {
+      for (const item of page.items) {
+        targets.push({ kind: 'plain-item', pageId, itemId: item.id });
+      }
+    } else {
+      page.slots.forEach((slot, slotIndex) => {
+        if (slot) {
+          targets.push({ kind: 'grid-slot', pageId, slotIndex });
+        }
+      });
+      if (page.extraItems) {
+        for (const item of page.extraItems) {
+          targets.push({ kind: 'plain-item', pageId, itemId: item.id });
+        }
+      }
+    }
+
+    setSelection(targets[0] ?? null);
+    setMultiSelection(targets.length > 1 ? targets : []);
+    return targets;
+  }, []);
+
+  const replacePhotoForTarget = useCallback(
+    async (
+      target: Exclude<SelectionTarget, null | { kind: 'label' }>,
+      files: File[],
+    ): Promise<void> => {
+      const current = projectRef.current;
+      if (!current || files.length === 0) return;
+      if (target.kind === 'plain-item') {
+        const page = current.monthlyPages.find((p) => p.id === target.pageId);
+        const existing = page ? getMonthlyFreeformList(page).find((it) => it.id === target.itemId) : undefined;
+        if (existing?.locked) {
+          setStatusError('Unlock item before replacing its photo.');
+          return;
+        }
+      }
+      setStatusError(null);
+      setIsImporting(true);
+      try {
+        const assets = await decodeAndStoreFiles(current.id, [files[0]!]);
+        if (assets.length === 0) return;
+        syncPhotoUrlsSnapshot();
+        dispatch({ type: 'REPLACE_PHOTO_ON_TARGET', target, photo: assets[0]! }, true);
+      } finally {
+        setIsImporting(false);
+      }
+    },
+    [decodeAndStoreFiles, dispatch, syncPhotoUrlsSnapshot],
   );
 
   const clearStatusError = useCallback(() => setStatusError(null), []);
@@ -2066,6 +3309,10 @@ export function useProjectStore() {
     [dispatch],
   );
 
+  void historyVersion;
+  const canUndo = historyPastRef.current.length > 0;
+  const canRedo = historyFutureRef.current.length > 0;
+
   return {
     pastBuilds,
     project,
@@ -2078,6 +3325,8 @@ export function useProjectStore() {
     isExporting,
     statusError,
     photoUrls,
+    canUndo,
+    canRedo,
     setActivePageId,
     setSelection,
     setMultiSelection,
@@ -2086,6 +3335,9 @@ export function useProjectStore() {
     copySelection,
     cutSelection,
     pasteClipboard,
+    duplicateSelection,
+    selectAllOnPage,
+    replacePhotoForTarget,
     updateToolSettings,
     setExportFormat,
     clearStatusError,

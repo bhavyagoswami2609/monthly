@@ -35,24 +35,54 @@ export {
   createFramedGridPlainPage,
   deleteMonthlyPage,
   duplicateFrameCopies,
+  duplicateFreeformItems,
+  duplicateMonthlyPage,
   importPhotosIntoMonthlyProject,
   moveMonthlyItemToPage,
   packPhotosIntoFramePages,
   placePhotoInGridSlot,
+  reorderMonthlyPage,
   rotateFreeformItem,
   setProjectOrientation,
   sortPhotosChronologically,
   type MoveMonthlyItemResult,
 } from './monthlyLayout';
 
-export { swapGridSlots, swapZinePages, type GridSlotAddress } from './swap';
 export {
+  swapAnyItems,
+  swapGridSlots,
+  swapZinePages,
+  swapZineSubSlots,
+  type GridSlotAddress,
+  type MonthlySwapEndpoint,
+} from './swap';
+export {
+  computeResizeSnap,
   computeSnapPosition,
   DEFAULT_SNAP_THRESHOLD,
+  SAFE_MARGIN_X,
+  SAFE_MARGIN_Y,
+  type ResizeCorner,
+  type ResizeSnapOptions,
+  type ResizeSnapResult,
   type SnapGuide,
   type SnapRect,
   type SnapResult,
 } from './snapping';
+export {
+  alignPlainItems,
+  computeAnchoredCropUpdate,
+  distributePlainItems,
+  getVisiblePhotoSelectionRect,
+  matchPlainItemsSize,
+  nudgePlainItems,
+  reorderItemZIndex,
+  setLayerOrder,
+  spacePlainItemsEvenly,
+  type ComputeAnchoredCropParams,
+  type NormalizedRect,
+  type VisibleSelectionRectOptions,
+} from './arrange';
 
 export {
   addZineSignature,

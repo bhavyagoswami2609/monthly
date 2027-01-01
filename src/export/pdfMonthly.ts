@@ -1,24 +1,36 @@
 import {
+  appendBezierCurve,
   clip,
+  closePath,
   degrees,
   endPath,
   LineCapStyle,
+  lineTo,
+  moveTo,
   PDFDocument,
   type PDFFont,
   type PDFImage,
+  type PDFOperator,
   type PDFPage,
   popGraphicsState,
   pushGraphicsState,
   rectangle,
   rgb,
   type RGB,
+  scale,
+  setLineWidth,
+  setStrokingColor,
   StandardFonts,
+  stroke,
+  translate,
 } from 'pdf-lib';
 import { getGridDimensions, getPagePt, getSlotRectPt } from '../engine';
 import type {
+  ClipShape,
   DrawStroke,
   FitMode,
   GridPage,
+  ItemVisualStyle,
   PhotoCrop,
   PlainPage,
   Project,
@@ -168,6 +180,71 @@ export function createPdfRenderContext(
   return { doc, getEmbeddedImage, getFont };
 }
 
+// Cubic Bezier circle/quadrant constant: (4 / 3) * (sqrt(2) - 1)
+const KAPPA = 0.5522847498;
+
+export function buildShapePathOperators(
+  rect: PdfRectPt,
+  shape: ClipShape,
+  cornerRadiusPt = 12,
+): PDFOperator[] {
+  const { x, y, width, height } = rect;
+  if (shape === 'circle') {
+    const cx = x + width / 2;
+    const cy = y + height / 2;
+    const rx = width / 2;
+    const ry = height / 2;
+    const kx = rx * KAPPA;
+    const ky = ry * KAPPA;
+    return [
+      moveTo(cx + rx, cy),
+      appendBezierCurve(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry),
+      appendBezierCurve(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy),
+      appendBezierCurve(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry),
+      appendBezierCurve(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy),
+      closePath(),
+    ];
+  }
+
+  if (shape === 'rounded' || shape === 'pill') {
+    const rawRadius = shape === 'pill' ? Math.min(width, height) / 2 : cornerRadiusPt;
+    const r = Math.min(Math.max(0, rawRadius), width / 2, height / 2);
+    if (r > 0) {
+      const k = KAPPA * r;
+      const x1 = x + width;
+      const y1 = y + height;
+      return [
+        moveTo(x + r, y),
+        lineTo(x1 - r, y),
+        appendBezierCurve(x1 - r + k, y, x1, y + r - k, x1, y + r),
+        lineTo(x1, y1 - r),
+        appendBezierCurve(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1),
+        lineTo(x + r, y1),
+        appendBezierCurve(x + r - k, y1, x, y1 - r + k, x, y1 - r),
+        lineTo(x, y + r),
+        appendBezierCurve(x, y + r - k, x + r - k, y, x + r, y),
+        closePath(),
+      ];
+    }
+  }
+
+  return [rectangle(x, y, width, height)];
+}
+
+export function applyShapeClipPath(
+  page: PDFPage,
+  rect: PdfRectPt,
+  style?: ItemVisualStyle,
+): void {
+  const shape = style?.clipShape ?? 'rect';
+  const cornerRadius = style?.cornerRadiusPt ?? 12;
+  page.pushOperators(
+    ...buildShapePathOperators(rect, shape, cornerRadius),
+    clip(),
+    endPath(),
+  );
+}
+
 export async function drawClippedPhoto(
   page: PDFPage,
   ctx: PdfRenderContext,
@@ -176,6 +253,7 @@ export async function drawClippedPhoto(
   rotation: RotationDeg,
   fitMode: FitMode,
   crop?: PhotoCrop,
+  style?: ItemVisualStyle,
 ): Promise<void> {
   const image = await ctx.getEmbeddedImage(photoId);
   if (!image) return;
@@ -193,12 +271,14 @@ export async function drawClippedPhoto(
       ? Math.max(targetW / imgW, targetH / imgH)
       : Math.min(targetW / imgW, targetH / imgH);
   const zoom = crop && Number.isFinite(crop.scale) ? Math.max(0.5, crop.scale) : 1;
-  const scale = baseScale * zoom;
+  const imgScale = baseScale * zoom;
 
-  const drawW = imgW * scale;
-  const drawH = imgH * scale;
-  const panX = crop ? crop.offsetX * rect.width : 0;
-  const panY = crop ? crop.offsetY * rect.height : 0;
+  const drawW = imgW * imgScale;
+  const drawH = imgH * imgScale;
+  const offsetX = crop && Number.isFinite(crop.offsetX) ? crop.offsetX : 0;
+  const offsetY = crop && Number.isFinite(crop.offsetY) ? crop.offsetY : 0;
+  const panX = offsetX * rect.width;
+  const panY = offsetY * rect.height;
   // PDF Y axis grows upward, so subtract DOM-downward panY.
   const cx = rect.x + rect.width / 2 + panX;
   const cy = rect.y + rect.height / 2 - panY;
@@ -216,20 +296,59 @@ export async function drawClippedPhoto(
     y = cy - drawW / 2;
   }
 
-  page.pushOperators(
-    pushGraphicsState(),
-    rectangle(rect.x, rect.y, rect.width, rect.height),
-    clip(),
-    endPath(),
-  );
+  const shape: ClipShape = style?.clipShape ?? 'rect';
+  const imgOpacity =
+    style?.opacity !== undefined && Number.isFinite(style.opacity)
+      ? Math.max(0.05, Math.min(1, style.opacity))
+      : 1;
+
+  page.pushOperators(pushGraphicsState());
+  applyShapeClipPath(page, rect, style);
+
+  if (style?.flipX || style?.flipY) {
+    page.pushOperators(
+      translate(cx, cy),
+      scale(style.flipX ? -1 : 1, style.flipY ? -1 : 1),
+      translate(-cx, -cy),
+    );
+  }
+
   page.drawImage(image, {
     x,
     y,
     width: drawW,
     height: drawH,
     rotate: degrees(-rotation),
+    ...(imgOpacity < 1 ? { opacity: imgOpacity } : {}),
   });
   page.pushOperators(popGraphicsState());
+
+  const bw =
+    style?.borderWidthPt !== undefined && Number.isFinite(style.borderWidthPt)
+      ? style.borderWidthPt
+      : 0;
+  if (bw > 0) {
+    const inset = Math.min(bw / 2, rect.width / 4, rect.height / 4);
+    const borderRect: PdfRectPt = {
+      x: rect.x + inset,
+      y: rect.y + inset,
+      width: rect.width - inset * 2,
+      height: rect.height - inset * 2,
+    };
+    const cornerRadius =
+      shape === 'rounded'
+        ? Math.max(0, Math.min(style?.cornerRadiusPt ?? 12, rect.width / 2, rect.height / 2) - inset)
+        : (style?.cornerRadiusPt ?? 12);
+
+    page.pushOperators(
+      pushGraphicsState(),
+      setStrokingColor(parseHexColor(style?.borderColor ?? '#FFFFFF', '#FFFFFF')),
+      setLineWidth(bw),
+      ...buildShapePathOperators(borderRect, shape, cornerRadius),
+      stroke(),
+      popGraphicsState(),
+    );
+  }
 }
 
 function mapNormalizedPoint(
@@ -404,6 +523,7 @@ async function renderGridPage(
       slot.rotation,
       slot.fitMode,
       slot.crop,
+      slot,
     );
   }
 
@@ -418,7 +538,7 @@ async function renderGridPage(
         width: item.width * pagePt.width,
         height: item.height * pagePt.height,
       };
-      await drawClippedPhoto(page, ctx, item.photoId, rect, item.rotation, item.fitMode, item.crop);
+      await drawClippedPhoto(page, ctx, item.photoId, rect, item.rotation, item.fitMode, item.crop, item);
     }
   }
 
@@ -453,7 +573,7 @@ async function renderPlainPage(
       width: item.width * pagePt.width,
       height: item.height * pagePt.height,
     };
-    await drawClippedPhoto(page, ctx, item.photoId, rect, item.rotation, item.fitMode, item.crop);
+    await drawClippedPhoto(page, ctx, item.photoId, rect, item.rotation, item.fitMode, item.crop, item);
   }
 
   const fullPageRect: PdfRectPt = {

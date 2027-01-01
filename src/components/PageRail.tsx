@@ -1,13 +1,61 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { BookOpen, Grid2X2, Plus, Square, Trash2, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { BookOpen, ChevronDown, ChevronUp, Copy, Grid2X2, Plus, Square, Trash2, X } from 'lucide-react';
+import { getPagePt, getZinePageItems } from '../engine';
 import type {
   AppMode,
   GridTemplateKind,
+  ItemVisualStyle,
   MonthlyPage,
   Orientation,
+  PhotoCrop,
+  RotationDeg,
   SelectionTarget,
   ZinePage,
 } from '../types/project';
+
+function getMiniContainerStyle(
+  style: ItemVisualStyle | undefined,
+  pageWidthPt: number,
+): CSSProperties {
+  const bw = style?.borderWidthPt ?? 0;
+  const shape = style?.clipShape ?? 'rect';
+  const radius =
+    shape === 'circle'
+      ? '50%'
+      : shape === 'pill'
+        ? '9999px'
+        : shape === 'rounded'
+          ? `calc(${style?.cornerRadiusPt ?? 12} / ${pageWidthPt} * 100cqw)`
+          : '0px';
+  return {
+    borderRadius: radius,
+    border: bw > 0 ? `calc(${bw} / ${pageWidthPt} * 100cqw) solid ${style?.borderColor ?? '#FFFFFF'}` : undefined,
+    boxSizing: 'border-box',
+  };
+}
+
+function getMiniImgStyle(
+  rotation: RotationDeg,
+  fitMode: 'cover' | 'contain',
+  style?: ItemVisualStyle,
+  crop?: PhotoCrop,
+): CSSProperties {
+  const isQuarter = rotation === 90 || rotation === 270;
+  const scale = crop?.scale ?? 1;
+  const sx = scale * (style?.flipX ? -1 : 1);
+  const sy = scale * (style?.flipY ? -1 : 1);
+  const opacity =
+    style?.opacity !== undefined ? Math.max(0.05, Math.min(1, style.opacity)) : 1;
+  return {
+    left: `calc(50% + ${(crop?.offsetX ?? 0) * 100}%)`,
+    top: `calc(50% + ${(crop?.offsetY ?? 0) * 100}%)`,
+    width: isQuarter ? '100cqh' : '100%',
+    height: isQuarter ? '100cqw' : '100%',
+    transform: `translate(-50%, -50%) scale(${sx}, ${sy}) rotate(${rotation}deg)`,
+    objectFit: fitMode,
+    opacity,
+  };
+}
 
 export interface PageRailProps {
   mode: AppMode;
@@ -20,6 +68,8 @@ export interface PageRailProps {
   dropTargetPageId?: string | null;
   onSelectPage: (pageId: string) => void;
   onAddMonthlyPage: (kind: 'grid' | 'plain', template?: GridTemplateKind) => void;
+  onDuplicateMonthlyPage?: (pageId: string) => void;
+  onReorderMonthlyPage?: (fromIndex: number, toIndex: number) => void;
   onDeleteMonthlyPage: (pageId: string) => void;
   onAddZineSignature: () => void;
   onOpenZineGuide: () => void;
@@ -37,6 +87,8 @@ export function PageRail({
   dropTargetPageId,
   onSelectPage,
   onAddMonthlyPage,
+  onDuplicateMonthlyPage,
+  onReorderMonthlyPage,
   onDeleteMonthlyPage,
   onAddZineSignature,
   onOpenZineGuide,
@@ -45,6 +97,7 @@ export function PageRail({
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const addTitleId = useId();
+  const pagePt = getPagePt(orientation);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -170,24 +223,19 @@ export function PageRail({
                                   <div
                                     key={slotIdx}
                                     className={slot ? 'rail-mini-cell is-filled' : 'rail-mini-cell'}
+                                    style={slot ? getMiniContainerStyle(slot, pagePt.width) : undefined}
                                   >
-                                    {url && (
+                                    {url && slot && (
                                       <img
                                         src={url}
                                         alt=""
                                         className="rail-mini-img"
-                                        style={{
-                                          width:
-                                            slot?.rotation === 90 || slot?.rotation === 270
-                                              ? '100cqh'
-                                              : '100%',
-                                          height:
-                                            slot?.rotation === 90 || slot?.rotation === 270
-                                              ? '100cqw'
-                                              : '100%',
-                                          transform: `translate(-50%, -50%) rotate(${slot?.rotation ?? 0}deg)`,
-                                          objectFit: slot?.fitMode ?? 'cover',
-                                        }}
+                                        style={getMiniImgStyle(
+                                          slot.rotation,
+                                          slot.fitMode,
+                                          slot,
+                                          slot.crop,
+                                        )}
                                       />
                                     )}
                                   </div>
@@ -210,6 +258,7 @@ export function PageRail({
                                         width: `${item.width * 100}%`,
                                         height: `${item.height * 100}%`,
                                         zIndex: item.zIndex + 2,
+                                        ...getMiniContainerStyle(item, pagePt.width),
                                       }}
                                     >
                                       {url && (
@@ -217,18 +266,12 @@ export function PageRail({
                                           src={url}
                                           alt=""
                                           className="rail-mini-img"
-                                          style={{
-                                            width:
-                                              item.rotation === 90 || item.rotation === 270
-                                                ? '100cqh'
-                                                : '100%',
-                                            height:
-                                              item.rotation === 90 || item.rotation === 270
-                                                ? '100cqw'
-                                                : '100%',
-                                            transform: `translate(-50%, -50%) rotate(${item.rotation}deg)`,
-                                            objectFit: item.fitMode,
-                                          }}
+                                          style={getMiniImgStyle(
+                                            item.rotation,
+                                            item.fitMode,
+                                            item,
+                                            item.crop,
+                                          )}
                                         />
                                       )}
                                     </div>
@@ -238,7 +281,7 @@ export function PageRail({
                           ) : (
                             <div className="rail-mini-plain">
                               {page.items.map((item) => {
-                                const url = photoUrls[item.photoId];
+                                const url = item.photoId ? photoUrls[item.photoId] : undefined;
                                 return (
                                   <div
                                     key={item.id}
@@ -253,6 +296,7 @@ export function PageRail({
                                       width: `${item.width * 100}%`,
                                       height: `${item.height * 100}%`,
                                       zIndex: item.zIndex,
+                                      ...getMiniContainerStyle(item, pagePt.width),
                                     }}
                                   >
                                     {url && (
@@ -260,18 +304,12 @@ export function PageRail({
                                         src={url}
                                         alt=""
                                         className="rail-mini-img"
-                                        style={{
-                                          width:
-                                            item.rotation === 90 || item.rotation === 270
-                                              ? '100cqh'
-                                              : '100%',
-                                          height:
-                                            item.rotation === 90 || item.rotation === 270
-                                              ? '100cqw'
-                                              : '100%',
-                                          transform: `translate(-50%, -50%) rotate(${item.rotation}deg)`,
-                                          objectFit: item.fitMode,
-                                        }}
+                                        style={getMiniImgStyle(
+                                          item.rotation,
+                                          item.fitMode,
+                                          item,
+                                          item.crop,
+                                        )}
                                       />
                                     )}
                                   </div>
@@ -289,17 +327,54 @@ export function PageRail({
                         {isDropTarget ? (
                           <span className="rail-swap-badge">Drop</span>
                         ) : (
-                          canDeleteMonthly && (
-                            <button
-                              type="button"
-                              className="rail-delete-btn"
-                              onClick={() => onDeleteMonthlyPage(page.id)}
-                              aria-label={`Delete page ${index + 1}`}
-                              title={`Delete page ${index + 1}`}
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                            </button>
-                          )
+                          <div className="page-rail-actions">
+                            {onReorderMonthlyPage && monthlyPages.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="rail-action-btn"
+                                  disabled={index === 0}
+                                  onClick={() => onReorderMonthlyPage(index, index - 1)}
+                                  aria-label={`Move page ${index + 1} up`}
+                                  title="Move page up"
+                                >
+                                  <ChevronUp size={13} aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="rail-action-btn"
+                                  disabled={index === monthlyPages.length - 1}
+                                  onClick={() => onReorderMonthlyPage(index, index + 1)}
+                                  aria-label={`Move page ${index + 1} down`}
+                                  title="Move page down"
+                                >
+                                  <ChevronDown size={13} aria-hidden="true" />
+                                </button>
+                              </>
+                            )}
+                            {onDuplicateMonthlyPage && (
+                              <button
+                                type="button"
+                                className="rail-action-btn"
+                                onClick={() => onDuplicateMonthlyPage(page.id)}
+                                aria-label={`Duplicate page ${index + 1}`}
+                                title="Duplicate page"
+                              >
+                                <Copy size={12} aria-hidden="true" />
+                              </button>
+                            )}
+                            {canDeleteMonthly && (
+                              <button
+                                type="button"
+                                className="rail-delete-btn"
+                                onClick={() => onDeleteMonthlyPage(page.id)}
+                                aria-label={`Delete page ${index + 1}`}
+                                title={`Delete page ${index + 1}`}
+                              >
+                                <Trash2 size={12} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
@@ -312,7 +387,8 @@ export function PageRail({
                 const canSwapHere = Boolean(
                   armedZinePageId && armedZinePageId !== page.id && onSwapZinePages,
                 );
-                const url = page.item ? photoUrls[page.item.photoId] : undefined;
+                const primaryItem = page.item ?? getZinePageItems(page, 1)[0] ?? null;
+                const url = primaryItem ? photoUrls[primaryItem.photoId] : undefined;
                 const roleTag =
                   page.pageNumber === 1
                     ? 'Front'
@@ -349,24 +425,28 @@ export function PageRail({
                         }
                       >
                         <div className="rail-thumb-paper" style={{ aspectRatio: '210 / 297' }}>
-                          <div className="rail-mini-zine">
-                            {url ? (
+                          <div
+                            className="rail-mini-zine"
+                            style={
+                              primaryItem
+                                ? getMiniContainerStyle(
+                                    primaryItem,
+                                    zinePages.length === 4 ? 420.95 : 210.47,
+                                  )
+                                : undefined
+                            }
+                          >
+                            {url && primaryItem ? (
                               <img
                                 src={url}
                                 alt=""
                                 className="rail-mini-img"
-                                style={{
-                                  width:
-                                    page.item?.rotation === 90 || page.item?.rotation === 270
-                                      ? '100cqh'
-                                      : '100%',
-                                  height:
-                                    page.item?.rotation === 90 || page.item?.rotation === 270
-                                      ? '100cqw'
-                                      : '100%',
-                                  transform: `translate(-50%, -50%) rotate(${page.item?.rotation ?? 0}deg)`,
-                                  objectFit: page.item?.fitMode ?? 'cover',
-                                }}
+                                style={getMiniImgStyle(
+                                  primaryItem.rotation,
+                                  primaryItem.fitMode,
+                                  primaryItem,
+                                  primaryItem.crop,
+                                )}
                               />
                             ) : (
                               <span className="rail-mini-zine-empty">P{page.pageNumber}</span>

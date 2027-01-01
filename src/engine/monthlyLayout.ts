@@ -43,15 +43,23 @@ function cloneMonthlyPage(page: MonthlyPage): MonthlyPage {
   if (page.kind === 'grid') {
     return {
       ...page,
-      slots: page.slots.map((slot) => (slot ? { ...slot } : null)),
-      extraItems: page.extraItems?.map((item) => ({ ...item })),
+      slots: page.slots.map((slot) =>
+        slot ? { ...slot, crop: slot.crop ? { ...slot.crop } : undefined } : null,
+      ),
+      extraItems: page.extraItems?.map((item) => ({
+        ...item,
+        crop: item.crop ? { ...item.crop } : undefined,
+      })),
       strokes: page.strokes.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) })),
       labels: page.labels.map((l) => ({ ...l })),
     };
   }
   return {
     ...page,
-    items: page.items.map((item) => ({ ...item })),
+    items: page.items.map((item) => ({
+      ...item,
+      crop: item.crop ? { ...item.crop } : undefined,
+    })),
     strokes: page.strokes.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) })),
     labels: page.labels.map((l) => ({ ...l })),
   };
@@ -810,6 +818,19 @@ export function packPhotosIntoFramePages(
       ? Math.max(...activePage.items.map((it) => it.zIndex)) + 1
       : 1;
 
+  const stretchFullPageToBottom = (page: PlainPage) => {
+    if (page.items.length === 0) return;
+    const maxBottom = Math.max(...page.items.map((it) => it.y + it.height));
+    // Only stretch full mixed-height pages that fell slightly short of the bottom edge.
+    if (maxBottom < 0.7 || maxBottom >= 1 - 1e-4) return;
+    const scaleY = 1 / maxBottom;
+    page.items = page.items.map((it) => ({
+      ...it,
+      y: it.y * scaleY,
+      height: it.height * scaleY,
+    }));
+  };
+
   for (let bIdx = 0; bIdx < buckets.length; bIdx += 1) {
     const bucket = buckets[bIdx]!;
     if (bucket.photos.length === 0) continue;
@@ -841,6 +862,7 @@ export function packPhotosIntoFramePages(
       }
 
       if (cursorY + height > 1 + 1e-5 && activePage.items.length > 0) {
+        stretchFullPageToBottom(activePage);
         activePage = createEmptyPlainPage();
         working.push(activePage);
         cursorX = 0;
@@ -872,6 +894,109 @@ export function packPhotosIntoFramePages(
   }
 
   return { pages: working, placedTargets };
+}
+
+export function duplicateFreeformItems(
+  items: FreeformItem[],
+  selectedIds: Set<string>,
+  offset: { dx: number; dy: number } = { dx: 0.025, dy: 0.025 },
+): { items: FreeformItem[]; createdIds: string[] } {
+  const selected = items
+    .filter((item) => selectedIds.has(item.id))
+    .sort((a, b) => a.zIndex - b.zIndex);
+  if (selected.length === 0) {
+    return { items, createdIds: [] };
+  }
+
+  let nextZ = items.length > 0 ? Math.max(...items.map((it) => it.zIndex)) + 1 : 1;
+  const createdIds: string[] = [];
+  const clones: FreeformItem[] = [];
+
+  for (const source of selected) {
+    const id = createId(source.isFrame ? 'frame' : 'item');
+    createdIds.push(id);
+    clones.push({
+      ...source,
+      id,
+      x: Math.max(0, Math.min(1 - source.width, source.x + offset.dx)),
+      y: Math.max(0, Math.min(1 - source.height, source.y + offset.dy)),
+      zIndex: nextZ,
+      crop: source.crop ? { ...source.crop } : undefined,
+      // Always unlock duplicates so the user can reposition them immediately.
+      locked: false,
+    });
+    nextZ += 1;
+  }
+
+  return {
+    items: [...items, ...clones],
+    createdIds,
+  };
+}
+
+export function duplicateMonthlyPage(
+  pages: MonthlyPage[],
+  pageId: string,
+): { pages: MonthlyPage[]; duplicatedPage: MonthlyPage | null } {
+  const idx = pages.findIndex((p) => p.id === pageId);
+  if (idx === -1) {
+    return { pages, duplicatedPage: null };
+  }
+
+  const cloned = cloneMonthlyPage(pages[idx]!);
+  const strokes = cloned.strokes.map((s) => ({ ...s, id: createId('stroke') }));
+  const labels = cloned.labels.map((l) => ({ ...l, id: createId('label') }));
+
+  const duplicatedPage: MonthlyPage =
+    cloned.kind === 'grid'
+      ? {
+          ...cloned,
+          id: createId('grid'),
+          extraItems: cloned.extraItems?.map((item) => ({
+            ...item,
+            id: createId(item.isFrame ? 'frame' : 'item'),
+          })),
+          strokes,
+          labels,
+        }
+      : {
+          ...cloned,
+          id: createId('plain'),
+          items: cloned.items.map((item) => ({
+            ...item,
+            id: createId(item.isFrame ? 'frame' : 'item'),
+          })),
+          strokes,
+          labels,
+        };
+
+  const nextPages = [...pages];
+  nextPages.splice(idx + 1, 0, duplicatedPage);
+  return { pages: nextPages, duplicatedPage };
+}
+
+export function reorderMonthlyPage(
+  pages: MonthlyPage[],
+  fromIndex: number,
+  toIndex: number,
+): MonthlyPage[] {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= pages.length ||
+    toIndex >= pages.length ||
+    fromIndex === toIndex
+  ) {
+    return pages;
+  }
+
+  const next = [...pages];
+  const [moved] = next.splice(fromIndex, 1);
+  if (!moved) return pages;
+  next.splice(toIndex, 0, moved);
+  return next;
 }
 
 export function deleteMonthlyPage(pages: MonthlyPage[], pageId: string): MonthlyPage[] {
@@ -973,7 +1098,14 @@ export function moveMonthlyItemToPage(
       rotation: slotItem.rotation,
       fitMode: slotItem.fitMode,
       zIndex: nextZ,
-      crop: slotItem.crop,
+      crop: slotItem.crop ? { ...slotItem.crop } : undefined,
+      flipX: slotItem.flipX,
+      flipY: slotItem.flipY,
+      clipShape: slotItem.clipShape,
+      cornerRadiusPt: slotItem.cornerRadiusPt,
+      borderWidthPt: slotItem.borderWidthPt,
+      borderColor: slotItem.borderColor,
+      opacity: slotItem.opacity,
     };
     sourcePage.slots[source.slotIndex] = null;
     targetPage.items.push(newItem);
@@ -984,15 +1116,21 @@ export function moveMonthlyItemToPage(
     };
   }
 
-  // source.kind === 'plain-item'
-  if (sourcePage.kind !== 'plain') {
-    return { pages, movedTarget: null, error: 'Source page is not a plain page.' };
-  }
-  const itemIdx = sourcePage.items.findIndex((i) => i.id === source.itemId);
+  // source.kind === 'plain-item' (supports both PlainPage.items and GridPage.extraItems)
+  const sourceList =
+    sourcePage.kind === 'plain' ? sourcePage.items : (sourcePage.extraItems ?? []);
+  const itemIdx = sourceList.findIndex((i) => i.id === source.itemId);
   if (itemIdx === -1) {
     return { pages, movedTarget: null, error: 'Photo not found on source page.' };
   }
-  const [item] = sourcePage.items.splice(itemIdx, 1);
+  const targetItem = sourceList[itemIdx]!;
+  if (targetItem.locked) {
+    return { pages, movedTarget: source, error: 'Unlock item before moving it.' };
+  }
+  const [item] = sourceList.splice(itemIdx, 1);
+  if (sourcePage.kind === 'grid') {
+    sourcePage.extraItems = sourceList;
+  }
 
   if (targetPage.kind === 'plain') {
     const nextZ =
@@ -1040,7 +1178,14 @@ export function moveMonthlyItemToPage(
     photoId: item!.photoId,
     rotation: item!.rotation,
     fitMode: item!.fitMode,
-    crop: item!.crop,
+    crop: item!.crop ? { ...item!.crop } : undefined,
+    flipX: item!.flipX,
+    flipY: item!.flipY,
+    clipShape: item!.clipShape,
+    cornerRadiusPt: item!.cornerRadiusPt,
+    borderWidthPt: item!.borderWidthPt,
+    borderColor: item!.borderColor,
+    opacity: item!.opacity,
   };
   return {
     pages: working,
